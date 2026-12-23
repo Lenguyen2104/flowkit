@@ -1,0 +1,11 @@
+{
+  "name": "flowkit",
+  "owner": { "name": "letannguyen" },
+  "plugins": [
+    {
+      "name": "flowkit",
+      "source": "./",
+      "description": "Spec Kit đơn giản cho Claude Code: Intent → Spec → Plan → Build → Review → PR, kèm Flow Board."
+    }
+  ]
+}

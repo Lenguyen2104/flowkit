@@ -1,0 +1,4 @@
+#!/bin/bash
+# Wrapper chỉ dùng cho phép đo: runner của flowkit gọi `claude`; wrapper nạp flowkit thành plugin cho phiên đó
+# (giống máy đã cài flowkit) rồi chạy claude thật.
+exec "${BENCH_REAL_CLAUDE:?}" --plugin-dir "${BENCH_PLUGIN_DIR:?}" "$@"

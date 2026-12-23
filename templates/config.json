@@ -1,0 +1,437 @@
+{
+  "project": "",
+  "north_star": "",
+  "size": "M",
+  "pace": "balanced",
+  "tier": "standard",
+  "stack": {
+    "name": "unknown",
+    "checks": []
+  },
+  "acceptance": {
+    "paths": [
+      "tests/acceptance/**"
+    ],
+    "cmd": "",
+    "fast": true
+  },
+  "stop_hook": {
+    "enabled": true,
+    "max_blocks": 3
+  },
+  "night": {
+    "mode": "local",
+    "max_hours": 6,
+    "max_changes": 5,
+    "minutes_per_change": 90,
+    "turns_per_change": 150,
+    "budget_usd": null,
+    "commit": true,
+    "model": null
+  },
+  "review": {
+    "engine": "agent",
+    "mode": "enforce",
+    "policy_paths": [
+      "REVIEW.md",
+      ".github/REVIEW.md",
+      "docs/REVIEW.md"
+    ]
+  },
+  "ui_verify": {
+    "paths": [
+      "**/*.blade.php",
+      "**/*.vue",
+      "**/*.svelte",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.html",
+      "**/*.twig",
+      "**/*.erb",
+      "**/*.css",
+      "**/*.scss",
+      "**/*.sass",
+      "**/*.less",
+      "resources/views/**",
+      "resources/js/**",
+      "resources/css/**"
+    ],
+    "start": "",
+    "url": ""
+  },
+  "pr": {
+    "engine": "gh"
+  },
+  "risk": {
+    "default": "routine",
+    "critical_paths": [],
+    "levels": {
+      "exploration": {
+        "label": "Thăm dò: prototype, script dùng một lần, thử nghiệm",
+        "review": "Người xem kết quả",
+        "practices_on": [],
+        "practices_off": [
+          "acceptance-first",
+          "verifier",
+          "reviewer-agent",
+          "review-personas",
+          "red-first-audit",
+          "review-brief"
+        ],
+        "approvals_add": []
+      },
+      "routine": {
+        "label": "Thường: thay đổi nhỏ, có test tốt",
+        "review": "Người xem kết quả test và các phát hiện",
+        "practices_on": [],
+        "practices_off": [],
+        "approvals_add": []
+      },
+      "critical": {
+        "label": "Quan trọng: thanh toán, xác thực, dữ liệu người dùng, khó đảo ngược",
+        "review": "Người xem mọi bước, từ spec tới release",
+        "lanes": [
+          "M",
+          "L"
+        ],
+        "practices_on": [
+          "acceptance-first",
+          "reviewer-agent",
+          "review-personas",
+          "verifier",
+          "ci-green",
+          "review-brief"
+        ],
+        "practices_off": [],
+        "approvals_add": [
+          "review.md"
+        ]
+      }
+    }
+  },
+  "metrics": {
+    "window_days": 30,
+    "lead_time_target_days": null,
+    "revert_rate_max": null
+  },
+  "repos": [],
+  "lanes": {
+    "S": {
+      "label": "Nhỏ: sửa lỗi, chỉnh nhỏ",
+      "skip": [
+        "spec"
+      ],
+      "approvals": []
+    },
+    "M": {
+      "label": "Vừa: tính năng thường",
+      "skip": [],
+      "approvals": [
+        "spec.md",
+        "plan.md"
+      ]
+    },
+    "L": {
+      "label": "Lớn: nhiều module, khó đảo ngược",
+      "skip": [],
+      "approvals": [
+        "spec.md",
+        "plan.md"
+      ]
+    }
+  },
+  "practices": [
+    {
+      "id": "design-section",
+      "name": "Phần thiết kế trong spec",
+      "phase": "spec",
+      "skill": "writing-a-spec",
+      "weight": "core",
+      "lanes": [
+        "M",
+        "L"
+      ],
+      "what": "Module, dữ liệu, hình dạng API, luồng gọi và điểm để test ghi trong spec.md"
+    },
+    {
+      "id": "decision-records",
+      "name": "Decision record mới",
+      "phase": "spec",
+      "skill": "designing-architecture",
+      "weight": "extra",
+      "lanes": [
+        "L"
+      ],
+      "what": "Lựa chọn khó đảo ngược ghi thành decision MADR"
+    },
+    {
+      "id": "decision-map",
+      "name": "Bản đồ quyết định",
+      "phase": "spec",
+      "skill": "designing-architecture",
+      "weight": "heavy",
+      "lanes": [
+        "L"
+      ],
+      "what": "Liệt kê mọi điểm phải quyết, cái nào đã có decision, cái nào còn mở, cái nào phụ thuộc cái nào"
+    },
+    {
+      "id": "prototype",
+      "name": "Prototype",
+      "phase": "spec",
+      "skill": "prototyping",
+      "weight": "heavy",
+      "lanes": [
+        "L"
+      ],
+      "what": "Dựng bản thử nhỏ, vứt đi được, để kiểm chứng phần rủi ro nhất trước khi chốt spec"
+    },
+    {
+      "id": "decision-picks",
+      "name": "Trang chọn quyết định",
+      "phase": "spec",
+      "skill": "presenting-choices",
+      "weight": "core",
+      "lanes": [
+        "M",
+        "L"
+      ],
+      "what": "Còn điểm người phải quyết thì bày từng điểm (bối cảnh, phương án, ví dụ, đề xuất kèm bằng chứng) vào choices.md; người chọn trước khi chốt spec"
+    },
+    {
+      "id": "design-review",
+      "name": "Soát thiết kế",
+      "phase": "spec_review",
+      "skill": "reviewing-a-spec",
+      "weight": "core",
+      "lanes": [
+        "M",
+        "L"
+      ],
+      "what": "Soát spec theo constitution và decision đã có (nên giao sub-agent mới vì người viết spec dễ đọc theo ý mình)"
+    },
+    {
+      "id": "blind-design",
+      "name": "Thiết kế mù",
+      "phase": "spec_review",
+      "skill": "reviewing-a-spec",
+      "weight": "extra",
+      "lanes": [
+        "M",
+        "L"
+      ],
+      "what": "Sub-agent mới (chưa thấy mục Thiết kế) đề xuất thiết kế đơn giản nhất chỉ từ yêu cầu, rồi so với spec"
+    },
+    {
+      "id": "adversarial-lenses",
+      "name": "Lăng kính phản biện",
+      "phase": "spec_review",
+      "skill": "reviewing-a-spec",
+      "weight": "heavy",
+      "lanes": [
+        "L"
+      ],
+      "what": "Soát spec qua các góc nhìn: kẻ tấn công, người dùng vụng, vận hành lúc 3 giờ sáng, dữ liệu gấp 100 lần"
+    },
+    {
+      "id": "acceptance-first",
+      "name": "Test nghiệm thu trước",
+      "phase": "plan",
+      "skill": "writing-acceptance-tests",
+      "weight": "core",
+      "lanes": [
+        "M",
+        "L"
+      ],
+      "what": "Viết test nghiệm thu từ AC của spec, xác nhận đang đỏ, duyệt cùng plan.md; flow.py khoá chúng bằng mã băm khi duyệt"
+    },
+    {
+      "id": "test-first",
+      "name": "Test trước",
+      "phase": "build",
+      "skill": "implementing-a-change",
+      "weight": "core",
+      "lanes": [
+        "S",
+        "M",
+        "L"
+      ],
+      "what": "Mỗi hành vi có test được thấy đỏ đúng lý do trước khi có code làm nó xanh"
+    },
+    {
+      "id": "lean-code",
+      "name": "Code gọn (Ponytail)",
+      "phase": "build",
+      "skill": "writing-lean-code",
+      "weight": "core",
+      "lanes": [
+        "S",
+        "M",
+        "L"
+      ],
+      "what": "Thay đổi nhỏ nhất mà vẫn đủ: dùng lại cái có sẵn trước khi viết mới, không thêm thứ không ai yêu cầu, không cắt validation, xử lý lỗi, bảo mật; chỗ làm tắt ghi comment shortcut:"
+    },
+    {
+      "id": "checks-green",
+      "name": "Check xanh",
+      "phase": "build",
+      "skill": "verifying-a-change",
+      "weight": "core",
+      "lanes": [
+        "S",
+        "M",
+        "L"
+      ],
+      "what": "flow.py check pass hết trước khi rời bước Build"
+    },
+    {
+      "id": "integration-tests",
+      "name": "Integration test",
+      "phase": "build",
+      "skill": "testing-boundaries",
+      "weight": "extra",
+      "lanes": [
+        "M",
+        "L"
+      ],
+      "what": "Test đi qua ranh giới thật (DB, HTTP, hàng đợi) cho luồng chính"
+    },
+    {
+      "id": "e2e-tests",
+      "name": "End-to-end test",
+      "phase": "build",
+      "skill": "testing-boundaries",
+      "weight": "heavy",
+      "lanes": [
+        "L"
+      ],
+      "what": "Test end-to-end cho từng tiêu chí nghiệm thu chính"
+    },
+    {
+      "id": "api-fuzzing",
+      "name": "API fuzzing",
+      "phase": "build",
+      "skill": "testing-boundaries",
+      "weight": "heavy",
+      "lanes": [
+        "L"
+      ],
+      "what": "Bắn đầu vào ngẫu nhiên và biên vào API mới, không được 5xx hay lộ lỗi nội bộ"
+    },
+    {
+      "id": "contract-diff",
+      "name": "Contract diff",
+      "phase": "build",
+      "skill": "testing-boundaries",
+      "weight": "heavy",
+      "lanes": [
+        "L"
+      ],
+      "what": "So contract API trước và sau thay đổi, mọi thay đổi phá vỡ phải có trong spec"
+    },
+    {
+      "id": "self-review",
+      "name": "Code review có sẵn",
+      "phase": "close",
+      "skill": "reviewing-a-change",
+      "weight": "core",
+      "lanes": [
+        "S"
+      ],
+      "what": "Tự đọc lại diff, đối chiếu intent"
+    },
+    {
+      "id": "ui-verify",
+      "name": "Kiểm tra UI (Playwright)",
+      "phase": "close",
+      "skill": "verifying-ui",
+      "weight": "core",
+      "lanes": [
+        "S",
+        "M",
+        "L"
+      ],
+      "what": "Diff đổi file giao diện thì chạy app, dùng Playwright đi qua từng AC có UI, chụp ảnh làm bằng chứng; review.md có mục Kiểm tra UI"
+    },
+    {
+      "id": "verifier",
+      "name": "Bảng AC → test",
+      "phase": "close",
+      "skill": "verifying-a-change",
+      "weight": "extra",
+      "lanes": [
+        "M",
+        "L"
+      ],
+      "what": "Nối từng tiêu chí nghiệm thu với test chứng minh nó và chạy riêng test đó; không chạy lại các check đã xanh"
+    },
+    {
+      "id": "red-first-audit",
+      "name": "Kiểm tra test từng đỏ",
+      "phase": "close",
+      "skill": "verifying-a-change",
+      "weight": "heavy",
+      "lanes": [
+        "L"
+      ],
+      "what": "Gỡ tạm thay đổi, chứng minh test mới đỏ khi không có code, rồi trả lại"
+    },
+    {
+      "id": "reviewer-agent",
+      "name": "Reviewer độc lập hai trục",
+      "phase": "close",
+      "skill": "reviewing-a-change",
+      "weight": "extra",
+      "lanes": [
+        "M",
+        "L"
+      ],
+      "what": "Reviewer không thấy cuộc trò chuyện (/code-review hoặc sub-agent mới) review diff theo hai trục: đúng spec, và chất lượng code"
+    },
+    {
+      "id": "review-personas",
+      "name": "Soát góc rủi ro",
+      "phase": "close",
+      "skill": "reviewing-a-change",
+      "weight": "heavy",
+      "lanes": [
+        "L"
+      ],
+      "what": "Soát thêm góc bảo mật, hiệu năng, người bảo trì sau này; gộp vào reviewer độc lập, chỉ tách sub-agent khi diff quá lớn"
+    },
+    {
+      "id": "review-brief",
+      "name": "Review brief",
+      "phase": "close",
+      "skill": "writing-a-review-brief",
+      "weight": "extra",
+      "lanes": [
+        "L"
+      ],
+      "what": "brief.md giải thích thay đổi từ đầu cho người review chưa có bối cảnh; flow.py brief sinh trang kèm file đổi, commit, check"
+    },
+    {
+      "id": "lesson",
+      "name": "Ghi bài học",
+      "phase": "close",
+      "skill": "reviewing-a-change",
+      "weight": "heavy",
+      "lanes": [
+        "L"
+      ],
+      "what": "Điều rút ra được thêm vào constitution.md hoặc thành decision mới"
+    },
+    {
+      "id": "ci-green",
+      "name": "CI xanh",
+      "phase": "pr",
+      "skill": "verifying-a-change",
+      "weight": "extra",
+      "lanes": [
+        "M",
+        "L"
+      ],
+      "what": "PR chỉ coi là xong khi mọi job CI pass"
+    }
+  ]
+}

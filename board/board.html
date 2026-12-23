@@ -1,0 +1,805 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow Board</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%231d3461%22/%3E%3Crect x=%223%22 y=%227%22 width=%223%22 height=%222%22 fill=%22%23fff%22/%3E%3Crect x=%227%22 y=%227%22 width=%223%22 height=%222%22 fill=%22%23e0701f%22/%3E%3C/svg%3E">
+<style>
+  :root {
+    --ink: #14213d; --ink-2: #3d4a63; --muted: #6b7489; --line: #e3e6ee; --bg: #f6f7fa; --card: #fff;
+    --done: #1d3461; --cur: #e0701f; --todo: #dde1ea;
+    --warn-bg: #fdf3dc; --warn-line: #e6c36a; --warn-ink: #8a5a00;
+    --bad-bg: #fde4e1; --bad-ink: #b3261e; --ok-bg: #e2f3e6; --ok-ink: #1e6b34;
+    --info-bg: #e8edf6; --info-line: #9fb0d0;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+  button, select, input { font: inherit; color: inherit; }
+  code, .mono { font-family: var(--mono); font-size: .88em; }
+  .topbar { background: #1a1f2b; color: #fff; display: flex; align-items: center; gap: 12px; padding: 10px 24px; }
+  .topbar b { font-weight: 600; letter-spacing: .2px; }
+  .topbar .sp { flex: 1; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #9aa3b5; margin-right: 6px; }
+  .dot.on { background: #34c759; box-shadow: 0 0 0 3px rgba(52,199,89,.2); }
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 24px; }
+  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .08em; color: var(--muted); text-transform: uppercase; }
+  .head { display: flex; gap: 24px; align-items: flex-end; flex-wrap: wrap; }
+  .head h1 { margin: 2px 0 4px; font-size: 30px; line-height: 1.15; }
+  .head .ns { color: var(--ink-2); margin: 0; }
+  .head .chips { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 3px 12px; font-size: 13px; white-space: nowrap; }
+  .chip b { font-weight: 600; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 20px 0 16px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .tab { background: none; border: 0; padding: 10px 14px; cursor: pointer; color: var(--ink-2); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; font-weight: 500; }
+  .tab:hover { color: var(--ink); }
+  .tab.on { color: var(--ink); border-bottom-color: var(--ink); font-weight: 600; }
+  .tab.off { color: #b3b9c6; }
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; align-items: center; }
+  .pill { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 5px 14px; cursor: pointer; }
+  .pill.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .filters select, .filters input { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 5px 10px; }
+  .filters input { flex: 1; min-width: 180px; }
+  .split { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  .clist { display: flex; flex-direction: column; gap: 10px; }
+  .citem { padding: 14px 16px; cursor: pointer; text-align: left; width: 100%; }
+  .citem:hover { border-color: #c5cbd8; }
+  .citem.sel { border: 2px solid var(--done); padding: 13px 15px; }
+  .citem h3 { margin: 0 0 8px; font-size: 16px; line-height: 1.3; display: flex; gap: 10px; justify-content: space-between; }
+  .lane { font-family: var(--mono); font-size: 12px; border: 1.5px solid var(--done); color: var(--done); border-radius: 5px; padding: 0 6px; white-space: nowrap; height: fit-content; }
+  .lane.L { border-color: var(--bad-ink); color: var(--bad-ink); }
+  .lane.S { border-color: #8a93a6; color: #4a5368; }
+  .mini { display: flex; gap: 4px; margin: 6px 0 8px; }
+  .mini i { flex: 1; height: 4px; border-radius: 2px; background: var(--todo); }
+  .mini i.d { background: var(--done); } .mini i.c { background: var(--cur); } .mini i.x { background: repeating-linear-gradient(90deg, var(--todo) 0 3px, transparent 3px 6px); }
+  .meta { display: flex; gap: 6px 12px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); align-items: center; }
+  .tag { font-size: 12.5px; border-radius: 6px; padding: 1px 8px; font-weight: 600; white-space: nowrap; }
+  .tag.warn { background: var(--warn-bg); color: var(--warn-ink); }
+  .tag.bad { background: var(--bad-bg); color: var(--bad-ink); }
+  .tag.ok { background: var(--ok-bg); color: var(--ok-ink); }
+  .detail { padding: 24px 28px; min-width: 0; }
+  .detail h2 { margin: 0; font-size: 22px; line-height: 1.3; display: flex; justify-content: space-between; gap: 16px; }
+  .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 16px; margin: 16px 0 20px; font-size: 14px; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; font-family: var(--mono); font-size: 13.5px; word-break: break-all; }
+  .kv dd a { color: var(--done); }
+  .stagebar { display: grid; gap: 10px; margin-bottom: 20px; }
+  .stagebar .s { min-width: 0; }
+  .stagebar .s i { display: block; height: 5px; border-radius: 3px; background: var(--todo); margin-bottom: 6px; }
+  .stagebar .s.d i { background: var(--done); } .stagebar .s.c i { background: var(--cur); }
+  .stagebar .s b { display: block; font-size: 14px; } .stagebar .s.c b { color: var(--cur); }
+  .stagebar .s.t b { color: var(--muted); font-weight: 600; }
+  .stagebar .s small { color: var(--ink-2); font-size: 12.5px; }
+  .box { border-radius: 10px; padding: 14px 18px; margin-bottom: 14px; border: 1.5px solid; }
+  .box h4 { margin: 0 0 6px; font-size: 13px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-2); }
+  .box.next { background: var(--info-bg); border-color: var(--info-line); }
+  .box.wait { background: var(--warn-bg); border-color: var(--warn-line); }
+  .box.miss { background: #fff; border-color: var(--line); }
+  .box.done { background: var(--ok-bg); border-color: #9fd3ac; }
+  .prompt { display: flex; gap: 8px; margin: 8px 0 6px; flex-wrap: wrap; }
+  .prompt code { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; flex: 1; min-width: 200px; word-break: break-word; }
+  .btn { border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 6px 12px; cursor: pointer; font-weight: 600; white-space: nowrap; }
+  .btn:hover { border-color: #aab2c3; }
+  .btn.pri { background: var(--done); color: #fff; border-color: var(--done); }
+  .btn.ghost { background: transparent; }
+  .hint { font-size: 13px; color: var(--ink-2); }
+  .wrow { display: flex; align-items: center; gap: 10px; padding: 6px 0; flex-wrap: wrap; }
+  .wrow .w { flex: 1; min-width: 200px; } .wrow .w b { font-weight: 700; }
+  .subtabs { margin-top: 22px; }
+  .doc { padding-top: 6px; overflow-wrap: anywhere; }
+  .doc h1 { font-size: 20px; } .doc h2 { font-size: 13px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-2); margin: 22px 0 6px; }
+  .doc h3 { font-size: 16px; margin: 18px 0 6px; }
+  .doc table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; }
+  .doc th, .doc td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  .doc pre { background: #f1f3f7; padding: 10px 12px; border-radius: 8px; overflow-x: auto; }
+  .doc blockquote { margin: 8px 0; padding: 4px 12px; border-left: 3px solid var(--line); color: var(--ink-2); }
+  .doc li.task { list-style: none; margin-left: -20px; }
+  .doc .ph { background: var(--warn-bg); color: var(--warn-ink); border-radius: 4px; padding: 0 3px; }
+  .doc .clar { background: var(--bad-bg); color: var(--bad-ink); border-radius: 4px; padding: 0 3px; }
+  .empty { color: var(--muted); padding: 24px 0; }
+  .progress { height: 8px; background: var(--todo); border-radius: 4px; overflow: hidden; margin: 6px 0 4px; }
+  .progress i { display: block; height: 100%; background: var(--done); }
+  .checks .c { display: grid; grid-template-columns: 110px 70px 1fr; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); align-items: start; }
+  .checks pre { grid-column: 1 / -1; margin: 4px 0 0; background: #1a1f2b; color: #e6e8ee; padding: 10px; border-radius: 8px; font-size: 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; }
+  .kanban { display: grid; gap: 10px; align-items: stretch; overflow-x: auto; }
+  .kanban .hd { font-weight: 600; padding: 0 4px 4px; white-space: nowrap; }
+  .kanban .hd span { color: var(--muted); font-weight: 500; }
+  .kanban .cell { border: 1.5px dashed var(--line); border-radius: 10px; padding: 8px; min-height: 120px; display: flex; flex-direction: column; gap: 8px; min-width: 150px; }
+  .kanban .cell.skip { background: repeating-linear-gradient(135deg, transparent 0 8px, #eef0f4 8px 9px); }
+  .kanban .lanehd { padding-top: 8px; }
+  .kcard { padding: 10px 12px; cursor: pointer; text-align: left; }
+  .kcard:hover { border-color: #aab2c3; }
+  .kcard b { display: block; font-size: 14px; line-height: 1.3; margin-bottom: 4px; }
+  .kcard .tag { display: inline-block; margin: 4px 4px 0 0; }
+  .matrix { display: grid; gap: 8px; overflow-x: auto; }
+  .matrix .cell { background: #f1f3f7; border-radius: 10px; padding: 8px; min-height: 64px; display: flex; flex-direction: column; gap: 6px; min-width: 130px; }
+  .matrix .cell.skip { background: repeating-linear-gradient(135deg, #f6f7fa 0 8px, #e9ecf2 8px 9px); color: var(--muted); font-size: 13px; justify-content: center; align-items: center; }
+  .pchip { background: #e2e7f1; color: var(--done); border-radius: 999px; padding: 4px 12px; font-size: 13px; font-weight: 600; }
+  .pchip.ap { background: var(--warn-bg); color: var(--warn-ink); }
+  table.t { width: 100%; border-collapse: collapse; font-size: 14px; }
+  table.t th { text-align: left; color: var(--muted); font-weight: 600; padding: 8px; border-bottom: 1px solid var(--line); }
+  table.t td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .onoff { font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; }
+  .onoff.on { background: var(--done); color: #fff; border-color: var(--done); }
+  button.onoff { cursor: pointer; } button.onoff:hover { border-color: var(--ink); }
+  .dflt { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .dflt.chg { color: var(--cur); font-weight: 600; }
+  .dflt button { border: 0; background: none; color: var(--cur); cursor: pointer; font: inherit; padding: 0; text-decoration: underline; }
+  .pchip { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .pchip .x { border: 0; background: none; color: inherit; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; opacity: .7; }
+  .pchip .x:hover { opacity: 1; }
+  .addp { border: 1px dashed #b8c0d0; background: transparent; border-radius: 999px; padding: 3px 8px; font-size: 12.5px; color: var(--ink-2); width: 100%; cursor: pointer; }
+  .settings { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+  .settings label { display: flex; gap: 6px; align-items: center; font-size: 14px; color: var(--ink-2); }
+  .settings select { border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; background: #fff; }
+  .chip.live b { color: var(--ok-ink); }
+  details summary { cursor: pointer; }
+  .section { padding: 20px 24px; margin-bottom: 20px; }
+  .section h3 { margin: 0 0 12px; font-size: 18px; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #1a1f2b; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  .foot { color: var(--muted); font-size: 13px; margin-top: 24px; }
+  .risk { font-size: 12px; border-radius: 5px; padding: 0 6px; white-space: nowrap; height: fit-content; border: 1.5px solid #8a93a6; color: #4a5368; }
+  .risk.critical { border-color: var(--bad-ink); color: var(--bad-ink); background: var(--bad-bg); }
+  .risk.exploration { border-style: dashed; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .stat { padding: 14px 16px; }
+  .stat small { display: block; color: var(--muted); font-size: 12.5px; }
+  .stat b { display: block; font-size: 24px; line-height: 1.2; margin: 2px 0; }
+  .stat span { font-size: 12.5px; color: var(--ink-2); }
+  .bars .r { display: grid; grid-template-columns: 150px 80px 1fr; gap: 10px; align-items: center; padding: 5px 0; font-size: 14px; }
+  .bars .r i { display: block; height: 12px; border-radius: 3px; background: var(--done); min-width: 3px; }
+  .bars .r.wait i { background: var(--cur); }
+  .bars .r.top b { color: var(--cur); }
+  .legend { display: flex; gap: 16px; font-size: 12.5px; color: var(--ink-2); margin-top: 8px; }
+  .qcard { border-bottom: 1px solid var(--line); padding: 4px 0 18px; margin-bottom: 18px; }
+  .qcard:last-child { border-bottom: 0; margin-bottom: 0; }
+  .qcard h3 { display: flex; justify-content: space-between; gap: 12px; font-size: 17px; margin: 10px 0 6px; }
+  .opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 10px 0; }
+  .opt { display: block; border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 14px; background: #fff; }
+  .opt.rec { border-color: var(--info-line); }
+  .opt.picked { border-color: var(--ok-ink); background: var(--ok-bg); }
+  .opt .oh { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .opt .doc { font-size: 14px; }
+  .opt:has(input) { cursor: pointer; }
+  .opt:has(input:checked) { border-color: var(--done); box-shadow: 0 0 0 2px rgba(29,52,97,.15); }
+  .page { max-width: 1000px; margin: 0 auto; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<div class="topbar"><b>Flow Board</b><span class="sp"></span><span id="livebadge"></span></div>
+<div class="wrap" id="app"></div>
+<div class="toast" id="toast"></div>
+<script>
+let DATA = /*__FLOW_DATA__*/null;
+const S = Object.assign({ tab: "changes", filter: "progress", lane: "", repo: "", author: "", q: "", sel: null, sub: "overview" },
+  JSON.parse(sessionStorage.getItem("flowboard") || "{}"));
+const save = () => sessionStorage.setItem("flowboard", JSON.stringify(S));
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const LABEL = () => Object.fromEntries(DATA.stages.map(s => [s.id, s.label]));
+const ORDER = () => DATA.stages.map(s => s.id);
+
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 1800); }
+function copy(text) {
+  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => toast("Đã copy prompt"), () => {
+    const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+    document.execCommand("copy"); ta.remove(); toast("Đã copy prompt");
+  });
+}
+
+/* ---------- markdown tối giản ---------- */
+function inline(s) {
+  s = esc(s);
+  const codes = [];
+  s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  s = s.replace(/\[\[([^\]]*)\]\]/g, '<span class="ph" title="Chưa điền">[[$1]]</span>')
+       .replace(/\[NEEDS CLARIFICATION([^\]]*)\]/gi, '<span class="clar">[NEEDS CLARIFICATION$1]</span>')
+       .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+       .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>")
+       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+}
+function md(src) {
+  if (!src || !src.trim()) return '<div class="empty">Chưa có nội dung.</div>';
+  src = src.replace(/<!--[\s\S]*?-->/g, "");
+  const lines = src.replace(/\r/g, "").split("\n"); let out = [], i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) { const buf = []; i++; while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]); i++; out.push(`<pre><code>${esc(buf.join("\n"))}</code></pre>`); continue; }
+    let m;
+    if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { const n = m[1].length; out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue; }
+    if (/^\s*(---|\*\*\*)\s*$/.test(l)) { out.push("<hr>"); i++; continue; }
+    if (/^\s*\|/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      const row = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+      const head = row(l); i += 2; const body = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) body.push(row(lines[i++]));
+      out.push(`<table><thead><tr>${head.map(h => `<th>${inline(h)}</th>`).join("")}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+      continue;
+    }
+    if (/^\s*>/.test(l)) { const buf = []; while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, "")); out.push(`<blockquote>${md(buf.join("\n"))}</blockquote>`); continue; }
+    if (/^\s*([-*+]|\d+\.)\s+/.test(l)) {
+      const ordered = /^\s*\d+\./.test(l); const items = [];
+      while (i < lines.length && (/^\s*([-*+]|\d+\.)\s+/.test(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length))) {
+        const t = lines[i++];
+        if (/^\s*([-*+]|\d+\.)\s+/.test(t)) items.push(t.replace(/^\s*([-*+]|\d+\.)\s+/, "")); else items[items.length - 1] += " " + t.trim();
+      }
+      out.push(`<${ordered ? "ol" : "ul"}>${items.map(t => { const tm = t.match(/^\[( |x|X)\]\s+(.*)$/); return tm ? `<li class="task">${tm[1] === " " ? "☐" : "☑"} ${inline(tm[2])}</li>` : `<li>${inline(t)}</li>`; }).join("")}</${ordered ? "ol" : "ul"}>`);
+      continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    const buf = [l]; i++;
+    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|\s*[-*+]\s|\s*\d+\.\s|\s*>|\s*\|)/.test(lines[i])) buf.push(lines[i++]);
+    out.push(`<p>${inline(buf.join(" "))}</p>`);
+  }
+  return out.join("\n");
+}
+function section(src, name) {
+  const re = new RegExp(`^##\\s+${name}\\s*$`, "im"); const m = src.match(re); if (!m) return "";
+  const rest = src.slice(m.index + m[0].length); const n = rest.search(/^##\s/m);
+  return (n < 0 ? rest : rest.slice(0, n)).trim();
+}
+
+/* ---------- thời gian ---------- */
+const day = iso => iso ? iso.slice(0, 10) : "";
+function dur(a, b) {
+  if (!a) return ""; const ms = (b ? new Date(b) : new Date()) - new Date(a); const m = Math.max(1, Math.round(ms / 60000));
+  if (m < 60) return `${m} phút`; const h = Math.round(m / 60); if (h < 48) return `${h} h`; return `${Math.round(h / 24)} ngày`;
+}
+
+/* ---------- trạng thái của một change ---------- */
+function stageState(c, st) {
+  if (!c.stages.includes(st)) return "x";
+  const o = c.stages; const ci = o.indexOf(c.stage), si = o.indexOf(st);
+  if (c.stage === "merged") return "d";
+  return si < ci ? "d" : si === ci ? "c" : "t";
+}
+const failing = c => (c.checks || []).filter(x => x.status !== "pass");
+const isWaiting = c => c.waiting.some(w => w.kind === "approval");
+const fmtH = h => h == null ? "—" : h < 1 ? `${Math.round(h * 60)} phút` : h < 48 ? `${h.toFixed(1)} h` : `${(h / 24).toFixed(1)} ngày`;
+const pct = x => x == null ? "—" : `${Math.round(x * 100)}%`;
+const riskTag = c => `<span class="risk ${esc(c.risk)}" title="${esc(((DATA.risk.levels || {})[c.risk] || {}).review || "")}">${esc(c.risk)}</span>`;
+function tags(c) {
+  const t = [];
+  if (c.closed) t.push(`<span class="tag">đã đóng</span>`);
+  if (c.origin && c.origin.type === "incident") t.push(`<span class="tag bad" title="${esc(c.origin.source || "")}">sự cố ${esc(c.origin.severity || "")}</span>`);
+  if (c.triage && !c.triage.decision && !c.closed) t.push(`<span class="tag warn">chờ phân loại</span>`);
+  if (c.triage && c.triage.decision === "schedule") t.push(`<span class="tag">đã xếp lịch</span>`);
+  if (c.reverted) t.push(`<span class="tag bad">bị revert</span>`);
+  const f = failing(c); if (f.length) t.push(`<span class="tag bad">${f.length} check fail</span>`);
+  const w = c.waiting.filter(x => x.kind === "approval"); if (w.length) t.push(`<span class="tag warn">chờ ${esc(w[0].who)} duyệt</span>`);
+  if (c.waiting.some(x => x.kind === "changes")) t.push(`<span class="tag bad">cần sửa</span>`);
+  if (c.kind === "fix") t.push(`<span class="tag" style="background:#efe7fb;color:#5b3a99">bug</span>`);
+  if (c.stage === "merged") t.push(`<span class="tag ok">merged</span>`);
+  else if (c.pr) t.push(`<span class="tag ${(c.pr_checks || []).some(x => x.status === "fail") ? "bad" : "warn"}">PR ${esc((c.pr_state || "open").toLowerCase())}</span>`);
+  if (c.acceptance_lock) t.push(`<span class="tag" title="Test nghiệm thu đã khoá khi duyệt plan">test nghiệm thu đã khoá</span>`);
+  return t.join("");
+}
+function filtered() {
+  const q = S.q.trim().toLowerCase();
+  return DATA.changes.filter(c => {
+    if (S.lane && c.lane !== S.lane) return false;
+    if (S.repo && !(c.repos || []).includes(S.repo)) return false;
+    if (S.author && c.author !== S.author) return false;
+    if (q && !(`${c.title} ${c.dir} ${c.branch || ""} ${c.author || ""}`.toLowerCase().includes(q))) return false;
+    if (S.filter === "closed") return !!c.closed;
+    if (c.closed && S.filter !== "all") return false;
+    if (S.filter === "progress") return c.stage !== "merged";
+    if (S.filter === "waiting") return isWaiting(c) || (c.triage && !c.triage.decision);
+    if (S.filter === "failing") return failing(c).length > 0;
+    if (S.filter === "bugs") return c.kind === "fix" || !!(c.origin && c.origin.type === "incident");
+    if (S.filter === "merged") return c.stage === "merged";
+    return true;
+  }).sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
+}
+
+/* ---------- khung trang ---------- */
+function render() {
+  if (!DATA) { $("#app").innerHTML = '<div class="empty">Không có dữ liệu.</div>'; return; }
+  if (DATA.page) return renderPage();
+  $("#livebadge").innerHTML = DATA.live ? '<span class="dot on"></span>live' : `<span class="dot"></span>tĩnh · ${esc(day(DATA.generated))} ${esc((DATA.generated || "").slice(11, 16))}`;
+  const nq = (DATA.queue || []).length;
+  const tabs = [["changes", "Changes"], ["queue", "Việc của tôi" + (nq ? ` (${nq})` : "")], ["kanban", "Kanban"], ["metrics", "Metrics"], ["decisions", "Decisions & conventions"], ["workflow", "Workflow"],
+    ["runner", "Runner" + (DATA.night && DATA.night.running ? " ●" : DATA.night && DATA.night.issues.length ? ` (${DATA.night.issues.length})` : "")]];
+  $("#app").innerHTML = `
+    <div class="eyebrow">Change board</div>
+    <div class="head">
+      <div><h1>${esc(DATA.project)}</h1>${DATA.north_star ? `<p class="ns">North star: ${esc(DATA.north_star)}</p>` : ""}</div>
+      <div class="chips">
+        <span class="chip" title="Lane mặc định khi tạo thay đổi mới">size <b>${esc(DATA.size)}</b></span>
+        <span class="chip" title="${esc(DATA.paces[DATA.pace] || "")}">pace <b>${esc(DATA.pace)}</b></span>
+        <span class="chip" title="${esc(DATA.tiers[DATA.tier] || "")}">tier <b>${esc(DATA.tier)}</b></span>
+        <span class="chip">stack <b>${esc(DATA.stack.name || "?")}</b></span>
+        ${(DATA.repos || []).map(r => `<span class="chip mono">${esc(r)}</span>`).join("")}
+        ${DATA.live ? '<span class="chip live"><span class="dot on"></span><b>live</b></span>' : ""}
+      </div>
+    </div>
+    <div class="tabs">${tabs.map(([k, v]) => `<button class="tab ${S.tab === k ? "on" : ""}" data-tab="${k}">${v}</button>`).join("")}</div>
+    <div id="view"></div>
+    <div class="foot">Sinh từ .flow/ bởi flowkit · ${esc(DATA.generated)}${DATA.live ? " · tự cập nhật mỗi 3 giây" : " · chạy <code>flow.py board --serve</code> để có bản live và nút duyệt"}</div>`;
+  document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; save(); render(); });
+  if (!["changes", "queue", "kanban", "metrics", "decisions", "workflow", "runner"].includes(S.tab)) S.tab = "changes";
+  ({ changes: viewChanges, queue: viewQueue, kanban: viewKanban, metrics: viewMetrics, decisions: viewDecisions, workflow: viewWorkflow, runner: viewRunner })[S.tab]();
+}
+
+function filterBar() {
+  const pills = [["progress", "Đang làm"], ["waiting", "Chờ duyệt"], ["bugs", "Bugs"], ["failing", "Check fail"], ["merged", "Merged"], ["closed", "Đã đóng"], ["all", "Tất cả"]];
+  const repos = [...new Set([...(DATA.repos || []), ...DATA.changes.flatMap(c => c.repos || [])])].sort();
+  const authors = [...new Set(DATA.changes.map(c => c.author).filter(Boolean))].sort();
+  const opt = (v, cur) => `<option value="${esc(v)}" ${cur === v ? "selected" : ""}>${esc(v)}</option>`;
+  return `<div class="filters">
+    ${pills.map(([k, v]) => `<button class="pill ${S.filter === k ? "on" : ""}" data-f="${k}">${v}</button>`).join("")}
+    <select id="flane"><option value="">Mọi lane</option>${Object.keys(DATA.lanes).map(l => opt(l, S.lane)).join("")}</select>
+    <select id="frepo"><option value="">Mọi repository</option>${repos.map(r => opt(r, S.repo)).join("")}</select>
+    <select id="fauthor"><option value="">Mọi tác giả</option>${authors.map(a => opt(a, S.author)).join("")}</select>
+    <input id="fq" placeholder="Tìm thay đổi" value="${esc(S.q)}">
+  </div>`;
+}
+function bindFilters(rerender) {
+  document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { S.filter = b.dataset.f; save(); rerender(); });
+  $("#flane").onchange = e => { S.lane = e.target.value; save(); rerender(); };
+  $("#frepo").onchange = e => { S.repo = e.target.value; save(); rerender(); };
+  $("#fauthor").onchange = e => { S.author = e.target.value; save(); rerender(); };
+  const q = $("#fq"); q.oninput = e => { S.q = e.target.value; save(); rerender(); q.focus(); };
+}
+
+/* ---------- Changes ---------- */
+function viewChanges() {
+  const list = filtered();
+  if (!list.find(c => c.dir === S.sel)) S.sel = (list.find(c => c.dir === DATA.active) || list[0] || {}).dir || null;
+  const sel = DATA.changes.find(c => c.dir === S.sel);
+  $("#view").innerHTML = filterBar() + `<div class="split">
+    <div class="clist">${list.length ? list.map(c => `
+      <button class="card citem ${c.dir === S.sel ? "sel" : ""}" data-sel="${esc(c.dir)}">
+        <h3><span>${esc(c.title)}</span><span style="display:flex;gap:6px">${c.risk !== "routine" ? riskTag(c) : ""}<span class="lane ${esc(c.lane)}">${esc(c.lane)}</span></span></h3>
+        <div class="mini">${ORDER().map(st => `<i class="${stageState(c, st)}"></i>`).join("")}</div>
+        <div class="meta"><span class="mono">${esc(c.dir)}</span><span>${esc(LABEL()[c.stage])}</span>
+          ${c.tasks.total ? `<span>${c.tasks.done}/${c.tasks.total} task</span>` : ""}${tags(c)}<span>${esc(day(c.updated || c.created))}</span></div>
+      </button>`).join("") : '<div class="card empty" style="padding:20px">Không có thay đổi nào khớp bộ lọc.<br>Tạo mới bằng <code>/flowkit:new &lt;mô tả&gt;</code></div>'}</div>
+    <div class="card detail" id="detail">${sel ? detail(sel) : '<div class="empty">Chọn một thay đổi.</div>'}</div>
+  </div>`;
+  bindFilters(viewChanges);
+  document.querySelectorAll("[data-sel]").forEach(b => b.onclick = () => { S.sel = b.dataset.sel; save(); viewChanges(); });
+  if (sel) bindDetail(sel);
+}
+
+function detail(c) {
+  const L = LABEL(), order = ORDER().filter(s => c.stages.includes(s));
+  const h = c.history || {};
+  const subs = [["overview", "Tổng quan"], ["intent", "Intent"], ["spec", "Spec"], ["plan", "Plan"], ["tasks", "Tasks"], ["checks", "Checks"], ["review", "Review"]];
+  if (c.docs["shadow-review.md"]) subs.push(["shadow-review", "Shadow"]);
+  if (c.choices) subs.splice(3, 0, ["choices", "Lựa chọn" + ((c.choices.open || []).length ? ` (${c.choices.open.length})` : "")]);
+  if (c.docs["brief.md"]) subs.push(["brief", "Brief"]);
+  const has = { choices: c.choices, brief: c.docs["brief.md"],  intent: c.docs["intent.md"], spec: c.docs["spec.md"], plan: c.docs["plan.md"], tasks: c.docs["tasks.md"], checks: (c.checks || []).length, review: c.docs["review.md"], "shadow-review": c.docs["shadow-review.md"], overview: 1 };
+  const rl = (DATA.risk.levels || {})[c.risk] || {};
+  const cm = c.commits || {};
+  const needTriage = c.triage && !c.triage.decision && !c.closed;
+  const approvals = c.waiting.filter(w => w.kind === "approval");
+  return `
+    <h2><span>${esc(c.title)}</span><span style="display:flex;gap:8px">${riskTag(c)}<span class="lane ${esc(c.lane)}">lane ${esc(c.lane)}</span></span></h2>
+    <dl class="kv">
+      <dt>Change</dt><dd>${esc(c.dir)}</dd>
+      ${c.branch ? `<dt>Branch</dt><dd>${esc(c.branch)}</dd>` : ""}
+      <dt>Loại</dt><dd>${esc(c.kind || "feat")}</dd>
+      <dt>Author</dt><dd>${esc(c.author || "")}</dd>
+      ${c.pr ? `<dt>PR</dt><dd><a href="${esc(c.pr)}" target="_blank" rel="noopener">${esc(c.pr)}</a></dd>` : ""}
+      <dt>Rủi ro</dt><dd style="font-family:inherit">${esc(c.risk)} · ${esc(rl.review || "")}${c.risk_why ? ` · <span class="hint">${esc(c.risk_why)}</span>` : ""}</dd>
+      ${Object.keys(cm).length ? `<dt>Commit</dt><dd>${Object.entries(cm).filter(([, v]) => v).map(([k, v]) => `${esc(k)} ${esc(v.slice(0, 10))}`).join(" · ")}</dd>` : ""}
+      ${c.fixes ? `<dt>Sửa lỗi của</dt><dd>${esc(c.fixes)}</dd>` : ""}
+      ${(c.links || []).map(l => `<dt>${esc(l.kind)}</dt><dd>${/^https?:/.test(l.url) ? `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.url)}</a>` : esc(l.url)}</dd>`).join("")}
+      ${c.origin && c.origin.type === "incident" ? `<dt>Sự cố</dt><dd style="font-family:inherit">mức ${esc(c.origin.severity)} · phát hiện ${esc(day(c.origin.detected))}${c.origin.source ? ` · ${esc(c.origin.source)}` : ""}</dd>` : ""}
+    </dl>
+    <div class="stagebar" style="grid-template-columns:repeat(${order.length},1fr)">
+      ${order.map(st => { const s = stageState(c, st), hh = h[st] || {}; return `<div class="s ${s}"><i></i><b>${esc(L[st])}</b>
+        <small>${hh.start ? `${esc(day(hh.start))} · ${dur(hh.start, hh.end)}` : "&nbsp;"}</small></div>`; }).join("")}
+    </div>
+    ${needTriage ? `<div class="box wait"><h4>Chờ phân loại sự cố</h4><div>Đọc intent (điều tra của Claude) rồi quyết định.</div>
+      ${DATA.live ? `<div class="filters" style="margin:10px 0 0"><button class="btn pri" data-triage="fix">Sửa ngay</button><button class="btn" data-triage="schedule">Xếp lịch</button><button class="btn" data-triage="dismiss">Bỏ qua (đóng)</button></div>`
+        : `<code>flow.py triage fix|schedule|dismiss --change ${esc(c.dir)}</code>`}</div>` : ""}
+    ${c.closed ? `<div class="box miss"><h4>Đã đóng</h4>${esc(c.closed.note || "")} · ${esc(c.closed.by || "")} ${esc(day(c.closed.at))}</div>` :
+    c.stage === "merged" ? `<div class="box done"><h4>Hoàn tất</h4>Thay đổi đã merge.${c.reverted ? " <b>Đã bị revert.</b>" : ""}</div>` : `
+    <div class="box next"><h4>Bước tiếp theo</h4>
+      <div>${esc(c.next.text)}</div>
+      ${c.next.prompt ? `<div class="prompt"><code>${esc(c.next.prompt)}</code><button class="btn" data-copy="${esc(c.next.prompt)}">Copy prompt</button></div>
+      <div class="hint">${c.next.blocked ? "Đang chờ người duyệt. Duyệt ở ô bên dưới hoặc chạy lệnh trên trong Claude Code." : "Dán vào một phiên Claude Code mở ở thư mục dự án."}</div>` : ""}
+    </div>`}
+    ${c.waiting.length ? `<div class="box wait"><h4>Đang chờ</h4>
+      ${c.waiting.map(w => `<div class="wrow"><div class="w"><b>${esc(w.who)}</b> ${esc(w.what)}</div>
+        ${w.kind === "choice" ? `<button class="btn pri" data-open="choices">Mở trang chọn</button>` : ""}
+        ${w.kind === "approval" ? (DATA.live
+          ? `<button class="btn ghost" data-open="${esc(w.file)}">Xem</button><button class="btn" data-reject="${esc(w.file)}">Yêu cầu sửa</button><button class="btn pri" data-approve="${esc(w.file)}">Duyệt</button>`
+          : `<code>flow.py approve ${esc(w.file)} --change ${esc(c.dir)}</code>`) : ""}</div>`).join("")}
+      ${approvals.length ? `<div class="hint">Người duyệt là bạn, không phải Claude. ${DATA.live ? "" : "Chạy board với --serve để duyệt bằng nút."}</div>` : ""}
+    </div>` : ""}
+    ${c.missing.length && c.stage !== "merged" && !needTriage && !c.closed ? `<div class="box miss"><h4>Còn thiếu để xong bước ${esc(L[c.stage])}</h4><ul style="margin:0;padding-left:20px">${c.missing.map(m => `<li>${esc(m)}</li>`).join("")}</ul></div>` : ""}
+    <div class="tabs subtabs">${subs.map(([k, v]) => `<button class="tab ${S.sub === k ? "on" : ""} ${has[k] ? "" : "off"}" data-sub="${k}">${v}</button>`).join("")}</div>
+    <div class="doc">${subview(c)}</div>`;
+}
+
+function subview(c) {
+  const sub = S.sub;
+  if (sub === "overview") {
+    const src = c.docs["spec.md"] || c.docs["intent.md"];
+    const prob = section(src, "Vấn đề"), out = section(src, "Kết quả mong muốn") || section(src, "Kết quả");
+    const ac = section(c.docs["spec.md"], "Tiêu chí nghiệm thu");
+    const pct = c.tasks.total ? Math.round(100 * c.tasks.done / c.tasks.total) : 0;
+    const checks = c.checks || [];
+    return `<h2>Vấn đề</h2>${md(prob)}<h2>Kết quả</h2>${md(out)}
+      ${ac ? `<h2>Tiêu chí nghiệm thu</h2>${md(ac)}` : ""}
+      <h2>Tiến độ task</h2>${c.tasks.total ? `<div class="progress"><i style="width:${pct}%"></i></div><div class="hint">${c.tasks.done}/${c.tasks.total} task xong</div>` : '<div class="empty">Chưa có tasks.md</div>'}
+      <h2>Check</h2>${checks.length ? `<div class="meta">${checks.map(x => `<span class="tag ${x.status === "pass" ? "ok" : "bad"}">${esc(x.name)}: ${esc(x.status)}</span>`).join("")}</div>` : '<div class="empty">Chưa chạy check.</div>'}`;
+  }
+  if (sub === "checks") {
+    const checks = c.checks || [];
+    if (!checks.length) return '<div class="empty">Chưa chạy check. Claude chạy <code>flow.py check</code> trong bước Build.</div>';
+    return `<div class="checks">${checks.map(x => `<div class="c"><b>${esc(x.name)}</b><span class="tag ${x.status === "pass" ? "ok" : "bad"}">${esc(x.status)}</span>
+      <span><code>${esc(x.cmd)}</code> · ${esc(day(x.at))} ${esc((x.at || "").slice(11, 16))}</span>${x.tail ? `<pre>${esc(x.tail)}</pre>` : ""}</div>`).join("")}</div>`;
+  }
+  if (sub === "choices") return choicesHTML(c, c.choices, DATA.live);
+  if (sub === "brief") return briefHTML(c, c.facts);
+  return md(c.docs[`${sub}.md`]);
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.ok) throw new Error(j.error || r.statusText);
+}
+function bindDetail(c) {
+  bindPicks(c, viewChanges);
+  document.querySelectorAll("[data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; save(); viewChanges(); });
+  document.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copy(b.dataset.copy));
+  document.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { S.sub = b.dataset.open.replace(".md", ""); save(); viewChanges(); $(".subtabs").scrollIntoView({ behavior: "smooth" }); });
+  document.querySelectorAll("[data-triage]").forEach(b => b.onclick = async () => {
+    try { await post("/api/triage", { change: c.dir, decision: b.dataset.triage }); toast("Đã phân loại"); refresh(); } catch (e) { toast("Lỗi: " + e.message); }
+  });
+  document.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => {
+    try { await post("/api/approve", { change: c.dir, file: b.dataset.approve }); toast(`Đã duyệt ${b.dataset.approve}`); refresh(); } catch (e) { toast("Lỗi: " + e.message); }
+  });
+  document.querySelectorAll("[data-reject]").forEach(b => b.onclick = async () => {
+    const row = b.closest(".wrow");
+    if (!row.querySelector("input")) {
+      row.insertAdjacentHTML("beforeend", `<div style="flex-basis:100%;display:flex;gap:8px"><input placeholder="Cần sửa gì?" style="flex:1;border:1px solid var(--line);border-radius:7px;padding:6px 10px"><button class="btn pri">Gửi</button></div>`);
+      const inp = row.querySelector("input"); inp.focus(); paused = true;
+      row.querySelector("div .btn.pri").onclick = async () => {
+        if (!inp.value.trim()) return inp.focus();
+        try { await post("/api/reject", { change: c.dir, file: b.dataset.reject, note: inp.value.trim() }); toast("Đã gửi yêu cầu sửa"); paused = false; refresh(); } catch (e) { toast("Lỗi: " + e.message); }
+      };
+    }
+  });
+}
+
+/* ---------- trang cho người: lựa chọn, brief, hàng chờ (0.6.0) ---------- */
+const KIND = { approval: "Duyệt", choice: "Chọn", triage: "Sự cố", pr: "PR", night: "Plan đêm", issues: "Sổ vấn đề" };
+let pickArmed = false;
+function cmdBox(cmd) { return `<div class="prompt"><code>${esc(cmd)}</code><button class="btn" data-copy="${esc(cmd)}">Copy</button></div>`; }
+function choicesHTML(c, st, live) {
+  if (!st) return '<div class="empty">Chưa có trang chọn quyết định.</div>';
+  const qs = st.questions || [], picks = st.picks || {}, open = new Set(st.open || []), stale = new Set(st.stale || []);
+  const done = qs.length - open.size;
+  const head = `<div class="box ${open.size ? "wait" : "done"}"><h4>${open.size ? "Chờ bạn chọn" : "Đã chọn xong"}</h4>
+    <div>Đã chọn ${done}/${qs.length}. ${open.size ? "Mỗi câu một phương án; Claude chỉ trình bày và đề xuất, người chọn là bạn." : "Claude ghi các lựa chọn vào mục \"Lựa chọn đã chốt\" rồi làm tiếp."}</div>
+    ${(st.format || []).length ? `<ul>${st.format.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    ${open.size && live ? `<div class="filters" style="margin:10px 0 0"><button class="btn" id="pickrec">${pickArmed ? "Bấm lần nữa để nhận mọi đề xuất" : "Nhận mọi đề xuất còn mở"}</button></div>` : ""}
+    ${open.size && !live ? `<div class="hint" style="margin-top:6px">Chọn bằng lệnh dưới mỗi câu (gõ trong Claude Code), hoặc mở board live: <code>flow.py board --serve</code>.</div>` : ""}</div>`;
+  return head + qs.map(q => {
+    const pk = picks[q.id], isOpen = open.has(q.id);
+    const status = isOpen ? (stale.has(q.id) ? '<span class="tag bad">đã sửa sau khi chọn, chọn lại</span>' : '<span class="tag warn">chờ chọn</span>')
+      : `<span class="tag ok">đã chọn ${esc(pk.option)}</span>${pk.overruled ? ' <span class="tag">khác đề xuất</span>' : ""}`;
+    return `<div class="qcard" data-q="${esc(q.id)}">
+      <h3><span>${esc(q.id)} · ${esc(q.title)}</span><span>${status}</span></h3>
+      ${md(q.body)}
+      <div class="opts">${q.options.map(o => {
+        const picked = pk && !isOpen && pk.option === o.key, rec = q.rec === o.key;
+        return `<label class="opt ${rec ? "rec" : ""} ${picked ? "picked" : ""}">
+          <div class="oh">${isOpen && live ? `<input type="radio" name="pick-${esc(q.id)}" value="${esc(o.key)}">` : ""}<b>${esc(o.key)} · ${esc(o.name)}</b>
+            ${rec ? '<span class="tag">Claude đề xuất</span>' : ""}${picked ? '<span class="tag ok">đã chọn</span>' : ""}</div>
+          <div class="doc">${md(o.body)}</div></label>`;
+      }).join("")}</div>
+      ${q.rec_text ? `<div class="box next"><div class="doc">${md(q.rec_text)}</div></div>` : ""}
+      ${pk && !isOpen ? `<div class="hint">Chọn bởi ${esc(pk.by || "")} · ${esc(day(pk.at))} ${esc((pk.at || "").slice(11, 16))}${pk.note ? ` · ${esc(pk.note)}` : ""}</div>` : ""}
+      ${isOpen ? (live ? `<div class="filters" style="margin:8px 0 0"><input placeholder="Ghi chú cho Claude (không bắt buộc)" data-note="${esc(q.id)}"><button class="btn pri" data-pick="${esc(q.id)}">Chọn</button></div>`
+        : cmdBox(`! flow.py pick ${q.id} ${q.rec || "<phương án>"} --change ${c.dir} --note "ghi chú"`)) : ""}
+    </div>`;
+  }).join("");
+}
+function briefHTML(c, f) {
+  if (!f) return md(c.docs["brief.md"]);
+  const files = f.files || [];
+  return `${f.merged ? `<div class="box miss"><h4>Bản cũ</h4>Thay đổi đã merge${f.merged_at ? ` ngày ${esc(day(f.merged_at))}` : ""}. Brief này chỉ còn để tra lại.</div>` : ""}
+    <div class="meta" style="margin-bottom:12px">${riskTag(c)}<span>${esc(f.risk_review || "")}</span>${c.branch ? `<span class="mono">${esc(c.branch)}</span>` : ""}${f.base ? `<span class="mono">từ ${esc(f.base)}</span>` : ""}
+      ${f.review_policy ? `<span>chính sách review: <code>${esc(f.review_policy)}</code></span>` : ""}${c.pr ? `<a href="${esc(c.pr)}" target="_blank" rel="noopener">PR</a>` : ""}</div>
+    <div class="doc">${md(c.docs["brief.md"])}</div>
+    <div class="doc"><h2>Phần flowkit tự lấy từ repo</h2>
+      ${f.acceptance ? `<h3>Tiêu chí nghiệm thu (spec.md)</h3>${md(f.acceptance)}` : ""}
+      <h3>File thay đổi (${files.length})</h3>${files.length ? `<table><thead><tr><th>File</th><th>+</th><th>−</th></tr></thead><tbody>${files.map(x => `<tr><td><code>${esc(x.file)}</code></td><td>${esc(x.add)}</td><td>${esc(x.del)}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">Không thấy file đổi (thiếu commit gốc?).</div>'}
+      ${(f.shortcuts || []).length ? `<h3>Chỗ làm tắt có chủ ý (${f.shortcuts.length})</h3><div class="hint">Comment <code>shortcut:</code> mới thêm trong diff; review.md mục Shortcut nói từng cái chấp nhận hay phải sửa.</div><ul>${f.shortcuts.map(x => `<li><code>${esc(x.file)}:${esc(x.line)}</code> ${esc(x.text)}</li>`).join("")}</ul>` : ""}
+      ${((f.ui || {}).files || []).length ? `<h3>Kiểm tra UI (${f.ui.files.length} file giao diện đổi)</h3>${(f.ui.shots || []).length ? `<div class="hint">Ảnh Playwright chụp, lưu trên máy ở .flow/changes/${esc(c.dir)}/ui/; review.md mục Kiểm tra UI nói từng AC.</div><div style="display:flex;flex-wrap:wrap;gap:10px">${f.ui.shots.map(x => { const src = (DATA.page === "brief" ? "ui/" : `changes/${encodeURIComponent(c.dir)}/ui/`) + encodeURIComponent(x); return `<a href="${src}" target="_blank" rel="noopener" style="width:220px"><img src="${src}" alt="${esc(x)}" style="width:100%;border:1px solid var(--line);border-radius:6px"><div class="hint mono" style="font-size:11.5px">${esc(x)}</div></a>`; }).join("")}</div>` : '<div class="empty">Chưa có ảnh: xem review.md mục Kiểm tra UI (có thể ghi "Không kiểm được").</div>'}` : ""}
+      ${(f.commits || []).length ? `<h3>Commit</h3><ul>${f.commits.map(x => `<li><code>${esc(x)}</code></li>`).join("")}</ul>` : ""}
+      <h3>Check</h3>${(f.checks || []).length ? `<div class="meta">${f.checks.map(x => `<span class="tag ${x.status === "pass" ? "ok" : "bad"}">${esc(x.name)}: ${esc(x.status)}</span>`).join("")}</div>` : '<div class="empty">Chưa chạy check.</div>'}
+    </div>`;
+}
+function queueHTML(items, live) {
+  if (!items.length) return '<div class="empty">Không có việc nào đang chờ bạn.</div>';
+  return `<table class="t"><thead><tr><th>Loại</th><th>Thay đổi</th><th>Việc</th><th>Chờ</th><th>Cách làm</th></tr></thead><tbody>
+    ${items.map(x => `<tr><td><span class="tag ${x.kind === "triage" || x.kind === "issues" ? "bad" : "warn"}">${esc(KIND[x.kind] || x.kind)}</span></td>
+      <td>${x.change ? `<span class="mono">${esc(x.change)}</span><br>` : ""}${esc(x.title)}${x.risk === "critical" ? " " + riskTag(x) : ""}</td>
+      <td>${esc(x.what)}${x.url ? `<br><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url)}</a>` : ""}</td>
+      <td>${x.since ? esc(dur(x.since)) : "—"}</td>
+      <td>${live && (x.change || x.kind === "night" || x.kind === "issues") ? `<button class="btn pri" data-qgo="${esc(x.change || "")}" data-qkind="${esc(x.kind)}" data-qfile="${esc(x.file || "")}">Mở</button>` : `<code>${esc(x.cmd)}</code>`}</td></tr>`).join("")}
+  </tbody></table>`;
+}
+function viewQueue() {
+  const q = DATA.queue || [];
+  $("#view").innerHTML = `<div class="card section"><h3>Việc của tôi</h3><div class="hint" style="margin-bottom:12px">Mọi việc đang chờ người, cũ nhất trước. Claude không làm thay được những việc này.</div>${queueHTML(q, DATA.live)}</div>`;
+  bindQueue();
+}
+function bindQueue() {
+  document.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copy(b.dataset.copy));
+  document.querySelectorAll("[data-qgo]").forEach(b => b.onclick = () => {
+    const k = b.dataset.qkind;
+    if (k === "night" || k === "issues") { S.tab = "runner"; save(); return render(); }
+    S.sel = b.dataset.qgo; S.tab = "changes"; S.filter = "all";
+    S.sub = k === "choice" ? "choices" : k === "approval" ? (b.dataset.qfile === "review.md" && (DATA.changes.find(c => c.dir === S.sel) || { docs: {} }).docs["brief.md"] ? "brief" : b.dataset.qfile.replace(".md", "")) : "overview";
+    save(); render();
+  });
+}
+function bindPicks(c, rerender) {
+  document.querySelectorAll("[data-pick]").forEach(b => b.onclick = async () => {
+    const q = b.dataset.pick, r = document.querySelector(`input[name="pick-${q}"]:checked`);
+    if (!r) return toast("Chọn một phương án trước");
+    const note = (document.querySelector(`[data-note="${q}"]`) || {}).value || "";
+    try { await post("/api/pick", { change: c.dir, q, option: r.value, note: note.trim() || null }); toast(`Đã chọn ${q} → ${r.value}`); paused = false; refresh(); } catch (e) { toast("Lỗi: " + e.message); }
+  });
+  document.querySelectorAll(".qcard input").forEach(i => i.addEventListener("focus", () => { paused = true; }));
+  const pr = $("#pickrec");
+  if (pr) pr.onclick = async () => {
+    if (!pickArmed) { pickArmed = true; rerender(); setTimeout(() => { if (pickArmed) { pickArmed = false; rerender(); } }, 6000); return; }
+    pickArmed = false;
+    try { await post("/api/pick", { change: c.dir, recommended: true }); toast("Đã nhận mọi đề xuất"); refresh(); } catch (e) { toast("Lỗi: " + e.message); }
+  };
+}
+function renderPage() {
+  const c = DATA.change, P = { brief: "Review brief", choices: "Lựa chọn thiết kế", queue: "Việc đang chờ người" }[DATA.page] || DATA.page;
+  $("#livebadge").innerHTML = `<span class="dot"></span>tĩnh · ${esc(day(DATA.generated))} ${esc((DATA.generated || "").slice(11, 16))}`;
+  document.title = `${P}${c ? ": " + c.title : ""} · ${DATA.project}`;
+  let body = "";
+  if (DATA.page === "brief") body = briefHTML(c, c.facts);
+  else if (DATA.page === "choices") body = choicesHTML(c, c.choices, false);
+  else if (DATA.page === "queue") body = queueHTML(DATA.queue || [], false);
+  $("#app").innerHTML = `<div class="page">
+    <div class="eyebrow">${esc(P)} · ${esc(DATA.project)}</div>
+    <div class="head"><div><h1>${c ? esc(c.title) : esc(DATA.project)}</h1>${c ? `<p class="ns"><span class="mono">${esc(c.dir)}</span> · lane ${esc(c.lane)} · ${esc((LABEL())[c.stage] || c.stage)}</p>` : ""}</div></div>
+    <div class="card section" style="margin-top:20px">${body}</div>
+    <div class="foot">Sinh bởi flowkit · ${esc(DATA.generated)} · trang tĩnh, không tự cập nhật</div></div>`;
+  document.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copy(b.dataset.copy));
+}
+
+/* ---------- Kanban ---------- */
+function viewKanban() {
+  const list = filtered(), order = ORDER(), L = LABEL();
+  const used = new Set(list.map(c => c.lane));
+  let lanes = Object.keys(DATA.lanes).filter(l => (!S.lane || l === S.lane) && used.has(l));
+  if (!lanes.length) lanes = Object.keys(DATA.lanes).filter(l => !S.lane || l === S.lane);
+  const count = st => list.filter(c => c.stage === st).length;
+  $("#view").innerHTML = filterBar() + `<div class="kanban" style="grid-template-columns:70px repeat(${order.length}, minmax(150px,1fr))">
+    <div></div>${order.map(st => `<div class="hd">${esc(L[st])} <span>${count(st)}</span></div>`).join("")}
+    ${lanes.map(l => `<div class="lanehd"><span class="lane ${esc(l)}">lane ${esc(l)}</span></div>
+      ${order.map(st => { const skip = (DATA.lanes[l].skip || []).includes(st);
+        return `<div class="cell ${skip ? "skip" : ""}">${list.filter(c => c.lane === l && c.stage === st).map(c => `
+          <button class="card kcard" data-go="${esc(c.dir)}"><b>${esc(c.title)}</b><span class="mono hint">${esc(c.dir)}</span>
+          ${c.tasks.total ? `<div class="hint">${c.tasks.done}/${c.tasks.total} task</div>` : ""}${tags(c)}</button>`).join("")}</div>`; }).join("")}`).join("")}
+  </div>`;
+  bindFilters(viewKanban);
+  document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { S.sel = b.dataset.go; S.tab = "changes"; S.filter = "all"; save(); render(); });
+}
+
+/* ---------- Metrics ---------- */
+function viewMetrics() {
+  const m = DATA.metrics;
+  if (!m) { $("#view").innerHTML = '<div class="card section empty">Chưa có số đo.</div>'; return; }
+  const b = m.baseline || {}, t = m.targets || {}, v = m.verdict;
+  const max = Math.max(...m.segments.map(x => x.median_h), 0.001);
+  const top = m.bottleneck && m.bottleneck.id;
+  const sub = (cur, ref, label) => ref == null ? "" : `<span>${label} ${ref}</span>`;
+  const rows = m.changes.filter(r => !r.closed).sort((a, b) => (b.merged_at || "~").localeCompare(a.merged_at || "~"));
+  $("#view").innerHTML = `
+    <div class="stats">
+      <div class="card stat"><small>Lead time (median, ${m.days} ngày)</small><b>${fmtH(m.lead_h)}</b>
+        ${sub(0, b.lead_h != null ? fmtH(b.lead_h) : null, "mốc")} ${sub(0, t.lead_time_days != null ? t.lead_time_days + " ngày" : null, "· mục tiêu")}</div>
+      <div class="card stat"><small>Tỉ lệ revert</small><b>${m.merged ? pct(m.revert_rate) : "—"}</b>
+        <span>${m.reverted}/${m.merged} thay đổi</span> ${sub(0, b.revert_rate != null ? pct(b.revert_rate) : null, "· mốc")} ${sub(0, t.revert_rate_max != null ? pct(t.revert_rate_max) : null, "· trần")}</div>
+      <div class="card stat"><small>Phải sửa tiếp (fix-forward)</small><b>${m.escaped}</b><span>trên ${m.merged} đã merge</span></div>
+      <div class="card stat"><small>Thay đổi</small><b>${m.merged} merged</b><span>${m.open} đang mở · ${m.closed} đã đóng</span></div>
+      ${m.incidents_fixed ? `<div class="card stat"><small>Sự cố: phát hiện → sửa xong</small><b>${fmtH(m.incident_h)}</b><span>${m.incidents_fixed} sự cố</span></div>` : ""}
+    </div>
+    ${v && v.text ? `<div class="box ${v.worse ? "wait" : v.fast ? "done" : "next"}"><h4>Kết luận 30 ngày</h4>${esc(v.text)}${v.few ? ' <span class="hint">(dưới 5 thay đổi đã merge, chưa đủ để kết luận chắc)</span>' : ""}</div>` :
+      m.merged ? `<div class="box next"><h4>Chưa có mốc hay mục tiêu</h4>Đặt <code>metrics.lead_time_target_days</code>, <code>metrics.revert_rate_max</code> trong .flow/config.json, hoặc lưu mốc: <code>flow.py metrics --save-baseline</code>. Một số đo tốc độ phải đi cùng một số đo chất lượng.</div>` : ""}
+    <div class="card section"><h3>Thời gian theo khâu <span class="hint" style="font-weight:400;font-size:13px">median, ${m.basis === "merged" ? "thay đổi đã merge" : "thay đổi đang mở (chưa có cái nào merge)"}</span></h3>
+      ${m.segments.length ? `<div class="bars">${m.segments.map(x => `<div class="r ${x.wait ? "wait" : ""} ${x.id === top ? "top" : ""}"><b>${esc(x.label)}</b><span>${fmtH(x.median_h)}</span><i style="width:${Math.max(1, 100 * x.median_h / max)}%"></i></div>`).join("")}</div>
+      <div class="legend"><span><i style="background:var(--done)"></i>làm</span><span><i style="background:var(--cur)"></i>chờ người</span></div>
+      ${m.bottleneck ? `<p><b>Nút thắt:</b> ${esc(m.bottleneck.label)}, median ${fmtH(m.bottleneck.median_h)} (${pct(m.bottleneck.share)} tổng thời gian). Sửa khâu này trước, đo lại sau 30 ngày.</p>` : ""}`
+      : '<div class="empty">Chưa đủ dữ liệu thời gian.</div>'}
+    </div>
+    <div class="card section"><h3>Từng thay đổi</h3>
+      ${rows.length ? `<table class="t"><thead><tr><th>Thay đổi</th><th>Rủi ro</th><th>Lead time</th><th>Chờ người</th><th>Yêu cầu sửa</th><th>Chất lượng</th></tr></thead><tbody>
+      ${rows.map(r => `<tr><td><span class="mono">${esc(r.change)}</span><div class="hint">${esc(r.title)}</div></td><td><span class="risk ${esc(r.risk)}">${esc(r.risk)}</span></td>
+        <td>${r.lead_h != null ? fmtH(r.lead_h) : `<span class="hint">${fmtH(r.age_h)} (chưa merge)</span>`}</td><td>${fmtH(r.waiting_h)}</td><td>${r.rejects}</td>
+        <td>${r.reverted ? `<span class="tag bad">revert${r.reverted_auto ? " (từ git)" : ""}</span>` : ""}${(r.fixed_by || []).length ? `<span class="tag warn">sửa tiếp: ${esc(r.fixed_by.join(", "))}</span>` : ""}</td></tr>`).join("")}
+      </tbody></table>` : '<div class="empty">Chưa có thay đổi nào.</div>'}
+      <p class="hint">Revert tự nhận từ commit "This reverts commit &lt;sha&gt;" khớp commit đã ghi của thay đổi, hoặc <code>flow.py reverted</code>. Sửa tiếp = thay đổi khác có <code>--fixes</code> trỏ tới nó. Ca eval cho reviewer: ${DATA.evals.cases} (<code>flow.py eval list</code>).</p>
+    </div>`;
+}
+
+/* ---------- Decisions ---------- */
+function viewDecisions() {
+  const ds = DATA.decisions;
+  $("#view").innerHTML = `<div class="card section">${ds.length ? `<table class="t"><thead><tr><th>Số</th><th>Decision</th><th>Status</th><th>Ngày</th><th>Người quyết</th><th>File</th></tr></thead><tbody>
+    ${ds.map(d => `<tr><td class="mono">${esc(d.no)}</td><td><details><summary>${esc(d.title)}</summary><div class="doc">${md(d.md)}</div></details></td>
+      <td><span class="tag ${/accepted/i.test(d.status) ? "ok" : /rejected|superseded|deprecated/i.test(d.status) ? "bad" : "warn"}">${esc(d.status)}</span></td>
+      <td>${esc(d.date)}</td><td>${esc(d.approved_by)}</td><td class="mono" style="font-size:12.5px">${esc(d.file)}</td></tr>`).join("")}
+    </tbody></table>` : '<div class="empty">Chưa có decision. Claude tạo bằng <code>flow.py decide "&lt;tiêu đề&gt;"</code> khi gặp lựa chọn khó đảo ngược.</div>'}</div>
+    <div class="card section"><h3>Conventions <span class="hint" style="font-weight:400;font-size:13px">.flow/constitution.md</span></h3><div class="doc">${md(DATA.constitution)}</div></div>`;
+}
+
+/* ---------- Workflow ---------- */
+const GROUPS = [["Thiết kế", ["intent", "spec", "spec_review", "plan"]], ["Kiểm thử", ["build"]], ["Đóng", ["close"]], ["Giao", ["pr"]]];
+const STAGE_OF_PHASE = { intent: "intent", spec: "spec", spec_review: "spec", plan: "plan", build: "build", close: "review", pr: "pr" };
+async function setPractice(id, lane, on) {
+  try { await post("/api/practice", { id, lane, on }); refresh(); } catch (e) { toast("Lỗi: " + e.message); }
+}
+async function setSetting(key, value) {
+  try { await post("/api/setting", { key, value }); toast(`${key} = ${value}`); refresh(); } catch (e) { toast("Lỗi: " + e.message); }
+}
+let tierArmed = null;
+function viewWorkflow() {
+  const phases = DATA.phases, lanes = Object.keys(DATA.lanes), live = DATA.live;
+  const all = [...DATA.practices, ...(DATA.available_practices || []).map(p => ({ ...p, lanes: [] }))];
+  const approvalAt = { "spec.md": "spec_review", "plan.md": "plan", "intent.md": "intent", "review.md": "close" };
+  const isOn = (p, l) => (p.lanes || []).includes(l);
+  const isDefault = (p, l) => !p.default ? null : p.default.includes(l) === isOn(p, l);
+  const sel = (key, opts, cur) => live
+    ? `<select data-setting="${key}">${Object.entries(opts).map(([k, v]) => `<option value="${esc(k)}" ${k === cur ? "selected" : ""}>${esc(k)}${v ? " · " + esc(v) : ""}</option>`).join("")}</select>`
+    : `<b>${esc(cur)}</b>`;
+  $("#view").innerHTML = `
+    <div class="card section"><div class="settings">
+      <label>size ${sel("size", Object.fromEntries(lanes.map(l => [l, DATA.lanes[l].label || ""])), DATA.size)}</label>
+      <label>pace ${sel("pace", DATA.paces, DATA.pace)}</label>
+      <label>tier ${sel("tier", DATA.tiers, DATA.tier)}</label>
+      ${live ? "" : '<span class="hint">Chạy <code>flow.py board --serve</code> để sửa trên board.</span>'}
+    </div>
+      <div class="matrix" style="grid-template-columns:80px repeat(${phases.length}, minmax(130px,1fr))">
+        <div></div>${phases.map(ph => `<div class="hd" style="font-weight:600">${esc(ph.label)}</div>`).join("")}
+        ${lanes.map(l => { const ln = DATA.lanes[l]; return `<div style="padding-top:6px"><span class="lane ${esc(l)}">lane ${esc(l)}</span><div class="hint" style="margin-top:4px;font-size:12px">${esc(ln.label || "")}</div></div>
+          ${phases.map(ph => {
+            if ((ln.skip || []).includes(STAGE_OF_PHASE[ph.id])) return `<div class="cell skip">bỏ qua</div>`;
+            const on = all.filter(p => p.phase === ph.id && isOn(p, l)), off = all.filter(p => p.phase === ph.id && !isOn(p, l));
+            return `<div class="cell">
+              ${on.map(p => `<span class="pchip" title="${esc(p.what)}">${esc(p.name)}${live ? `<button class="x" data-poff="${esc(p.id)}" data-lane="${esc(l)}" title="Tắt cho lane ${esc(l)}">×</button>` : ""}</span>`).join("")}
+              ${(ln.approvals || []).filter(f => approvalAt[f] === ph.id).map(f => `<span class="pchip ap">Người duyệt ${esc(f)}</span>`).join("")}
+              ${live && off.length ? `<select class="addp" data-padd data-lane="${esc(l)}"><option value="">+ thêm</option>${off.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select>` : ""}
+            </div>`; }).join("")}`; }).join("")}
+      </div>
+      <p class="hint">${live ? "Bấm × để tắt, “+ thêm” để bật. Thay đổi ghi thẳng vào <code>.flow/config.json</code>." : "Sửa trong <code>.flow/config.json</code>."}</p>
+    </div>
+    <div class="card section"><h3>Practices</h3>
+      <table class="t"><thead><tr><th>Practice</th><th>Làm gì</th><th>Skill</th><th>Pha</th>${lanes.map(l => `<th style="text-align:center">${esc(l)}</th>`).join("")}</tr></thead><tbody>
+      ${GROUPS.map(([g, phs]) => { const rows = all.filter(p => phs.includes(p.phase)).sort((a, b) => phs.indexOf(a.phase) - phs.indexOf(b.phase)); if (!rows.length) return "";
+        return `<tr><td colspan="${4 + lanes.length}" style="font-weight:600;color:var(--ink-2)">${g}</td></tr>
+        ${rows.map(p => `<tr><td><span class="pchip" style="display:inline-flex">${esc(p.name)}</span></td><td>${esc(p.what)}</td>
+          <td class="mono" style="font-size:12.5px">${p.skill ? esc(p.skill) : "—"}</td>
+          <td class="hint">${esc((phases.find(x => x.id === p.phase) || {}).label || p.phase)}</td>
+          ${lanes.map(l => { const on = isOn(p, l), d = isDefault(p, l);
+            const btn = live ? `<button class="onoff ${on ? "on" : ""}" data-ptoggle="${esc(p.id)}" data-lane="${esc(l)}" data-on="${on ? 1 : 0}">${on ? "on" : "off"}</button>`
+                             : `<span class="onoff ${on ? "on" : ""}">${on ? "on" : "off"}</span>`;
+            const lab = d === null ? "" : d ? '<span class="dflt">default</span>'
+              : `<span class="dflt chg">đã đổi${live ? ` · <button data-preset="${esc(p.id)}" data-lane="${esc(l)}">về mặc định</button>` : ""}</span>`;
+            return `<td style="text-align:center">${btn}${lab}</td>`; }).join("")}</tr>`).join("")}`; }).join("")}
+      </tbody></table>
+      <p class="hint">“default” = đúng mặc định của tier <b>${esc(DATA.tier)}</b>. Đổi tier sẽ đặt lại toàn bộ practice theo tier đó.</p>
+    </div>
+    <div class="card section"><h3>Mức rủi ro <span class="hint" style="font-weight:400;font-size:13px">mặc định ${esc(DATA.risk.default || "routine")} · review.mode ${esc(DATA.review_mode)} · pr.engine ${esc(DATA.pr_engine)}</span></h3>
+      <table class="t"><thead><tr><th>Mức</th><th>Khi nào</th><th>Người soát</th><th>Bật thêm</th><th>Tắt</th><th>Cổng duyệt thêm</th></tr></thead><tbody>
+      ${Object.entries(DATA.risk.levels || {}).map(([k, r]) => `<tr><td><span class="risk ${esc(k)}">${esc(k)}</span>${r.lanes ? `<div class="hint">lane ${esc(r.lanes.join("/"))}</div>` : ""}</td><td>${esc(r.label || "")}</td><td>${esc(r.review || "")}</td>
+        <td class="mono" style="font-size:12.5px">${esc((r.practices_on || []).join(", ") || "—")}</td><td class="mono" style="font-size:12.5px">${esc((r.practices_off || []).join(", ") || "—")}</td>
+        <td class="mono" style="font-size:12.5px">${esc((r.approvals_add || []).join(", ") || "—")}</td></tr>`).join("")}
+      </tbody></table>
+      ${(DATA.risk.critical_paths || []).length ? `<p class="hint">Vùng critical: diff chạm <code>${esc(DATA.risk.critical_paths.join(", "))}</code> thì thay đổi phải ở mức critical mới qua Build/Review.</p>` : '<p class="hint">Chưa khai báo <code>risk.critical_paths</code> (vd <code>src/payments/**</code>): flow.py sẽ chặn thay đổi chạm vùng đó mà chưa ở mức critical.</p>'}
+      <p class="hint">Sửa trong <code>.flow/config.json</code> mục <code>risk</code>. Nâng mức: <code>flow.py risk critical</code>; hạ mức là việc của người (<code>--lower</code>).</p>
+    </div>
+    <div class="card section"><h3>Check của stack <span class="chip mono" style="font-size:12px">${esc(DATA.stack.name)}</span></h3>
+      ${(DATA.stack.checks || []).length ? `<table class="t"><thead><tr><th>Tên</th><th>Lệnh</th></tr></thead><tbody>${DATA.stack.checks.map(x => `<tr><td>${esc(x.name)}</td><td><code>${esc(x.cmd)}</code></td></tr>`).join("")}</tbody></table>`
+        : '<div class="empty">Chưa khai báo lệnh check. Thêm vào <code>stack.checks</code> trong .flow/config.json.</div>'}
+    </div>`;
+  if (!live) return;
+  document.querySelectorAll("[data-poff]").forEach(b => b.onclick = () => setPractice(b.dataset.poff, b.dataset.lane, false));
+  document.querySelectorAll("[data-padd]").forEach(sl => sl.onchange = () => sl.value && setPractice(sl.value, sl.dataset.lane, true));
+  document.querySelectorAll("[data-ptoggle]").forEach(b => b.onclick = () => setPractice(b.dataset.ptoggle, b.dataset.lane, b.dataset.on !== "1"));
+  document.querySelectorAll("[data-preset]").forEach(b => b.onclick = () => setPractice(b.dataset.preset, b.dataset.lane, null));
+  document.querySelectorAll("[data-setting]").forEach(sl => sl.onchange = () => {
+    // đổi tier ghi đè practice đã chỉnh tay: phải chọn lại lần hai trong 8 giây để xác nhận
+    if (sl.dataset.setting === "tier" && tierArmed !== sl.value) {
+      tierArmed = sl.value; const v = sl.value; sl.value = DATA.tier;
+      toast(`Đổi sang tier ${v} sẽ đặt lại mọi practice. Chọn ${v} lần nữa để xác nhận.`);
+      setTimeout(() => { if (tierArmed === v) tierArmed = null; }, 8000);
+      return;
+    }
+    tierArmed = null;
+    setSetting(sl.dataset.setting, sl.value);
+  });
+}
+
+/* ---------- Runner (chạy qua đêm) ---------- */
+let nightArmed = null;
+async function nightAct(action, extra = {}) {
+  try { await post("/api/night/" + action, { date: DATA.night.dir, ...extra }); toast("Đã gửi"); refresh(); } catch (e) { toast("Lỗi: " + e.message); }
+}
+function viewRunner() {
+  const n = DATA.night, live = DATA.live;
+  if (!n) {
+    $("#view").innerHTML = `<div class="card section"><div class="empty">Chưa có plan đêm nào. Trong Claude Code gõ <code>/flowkit:night</code> để Claude soạn plan, bạn duyệt ở đây rồi chạy <code>flow.py run</code> trong terminal.</div></div>`;
+    return;
+  }
+  if (!n.plan) {
+    $("#view").innerHTML = `<div class="card section"><div class="empty">Hôm nay chưa có plan đêm. Gõ <code>/flowkit:night</code> trong Claude Code để soạn.</div></div>
+      <div class="card section"><h3>Sổ vấn đề ${esc(n.dir)}</h3>${n.issues.map(x => `<p><b>${esc(x.time)} · ${esc(x.change)} · ${esc(x.kind)}</b></p><div class="doc">${md(x.body)}</div>`).join("")}</div>`;
+    return;
+  }
+  const p = n.plan, ap = p.approved, L = LABEL();
+  const state = n.running ? (n.stopping ? '<span class="tag warn">đang dừng…</span>' : '<span class="tag ok">đang chạy</span>')
+    : ap ? (n.plan_ok ? '<span class="tag ok">đã duyệt</span>' : '<span class="tag bad">plan bị sửa sau khi duyệt</span>') : '<span class="tag warn">chờ bạn duyệt</span>';
+  const kindTag = k => `<span class="tag ${/kẹt|môi trường|dừng/.test(k) ? "bad" : /cổng|quyết định/.test(k) ? "warn" : ""}">${esc(k)}</span>`;
+  $("#view").innerHTML = `
+    <div class="card section">
+      <h3>Plan đêm ${esc(p.date)} ${state}</h3>
+      <p class="hint">Chạy ở <b>${esc(p.mode)}</b> · tối đa ${esc(p.max_hours)} giờ, ${esc(p.max_changes)} thay đổi${p.budget_usd ? `, ${esc(p.budget_usd)} USD` : ""} ·
+        ${p.commit ? `commit lên nhánh <code>flowkit/night/${esc(p.date)}/&lt;id&gt;</code>` : "không commit"} · không push nhánh chính, không merge, không mở PR, không tự duyệt.</p>
+      <table class="t"><thead><tr><th>#</th><th>Thay đổi</th><th>Đang ở</th><th>Đi tới (dừng trước)</th><th>Phút / lượt</th></tr></thead><tbody>
+      ${p.items.map((it, i) => { const c = DATA.changes.find(x => x.dir === it.change);
+        return `<tr><td>${i + 1}</td><td>${esc(it.change)}${c ? `<div class="hint">${esc(c.title)}</div>` : ""}</td>
+        <td>${c ? esc(L[c.stage]) : "?"}</td><td>${esc(L[it.until] || it.until)}</td><td>${esc(it.max_minutes)} / ${esc(it.max_turns)}</td></tr>`; }).join("")}
+      </tbody></table>
+      ${p.rejected ? `<p class="hint">Bạn đã yêu cầu sửa: ${esc(p.rejected.note || "")}</p>` : ""}
+      ${live ? `<div class="filters" style="margin-top:12px">
+        ${!ap ? `<button class="pill on" id="napprove">${nightArmed === "approve" ? "Bấm lần nữa để duyệt" : "Duyệt plan"}</button>` : ""}
+        ${!n.running ? `<button class="pill" id="nreject">${ap ? "Mở khoá để sửa" : "Yêu cầu sửa"}</button>` : ""}
+        ${n.running && !n.stopping ? `<button class="pill" id="nstop">${nightArmed === "stop" ? "Bấm lần nữa để dừng" : "Dừng runner"}</button>` : ""}
+      </div>
+      <p class="hint">Duyệt xong, chạy trong terminal: <code>python3 &lt;plugin&gt;/scripts/flow.py run</code> (thử trước với <code>--dry-run</code>).</p>`
+      : '<p class="hint">Chạy <code>flow.py board --serve</code> để duyệt hoặc dừng ở đây.</p>'}
+    </div>
+    <div class="card section"><h3>Sổ vấn đề <span class="hint" style="font-weight:400;font-size:13px">.flow/runs/${esc(n.dir)}/issues.md</span></h3>
+      ${n.issues.length ? `<table class="t"><thead><tr><th>Giờ</th><th>Thay đổi</th><th>Bước</th><th>Loại</th><th>Chi tiết</th></tr></thead><tbody>
+        ${n.issues.map(x => `<tr><td class="mono">${esc(x.time)}</td><td>${esc(x.change)}</td><td>${esc(x.stage)}</td><td>${kindTag(x.kind)}</td><td><div class="doc">${md(x.body)}</div></td></tr>`).join("")}
+      </tbody></table>` : '<div class="empty">Chưa có vấn đề nào.</div>'}
+    </div>
+    <div class="card section"><h3>Báo cáo sáng</h3><div class="doc">${n.report ? md(n.report) : '<div class="empty">Chưa có. Runner ghi báo cáo khi kết thúc.</div>'}</div></div>`;
+  if (!live) return;
+  const arm = (id, key, fn) => { const b = $("#" + id); if (b) b.onclick = () => {
+    if (nightArmed !== key) { nightArmed = key; viewRunner(); setTimeout(() => { if (nightArmed === key) { nightArmed = null; viewRunner(); } }, 6000); return; }
+    nightArmed = null; fn(); }; };
+  arm("napprove", "approve", () => nightAct("approve"));
+  arm("nstop", "stop", () => nightAct("stop"));
+  const rj = $("#nreject"); if (rj) rj.onclick = () => nightAct("reject", { note: "mở khoá từ board để sửa" });
+}
+
+/* ---------- live ---------- */
+let paused = false;
+async function refresh() {
+  if (!DATA || !DATA.live) return;
+  try {
+    const r = await fetch("/api/data", { cache: "no-store" }); const d = await r.json();
+    const strip = x => JSON.stringify({ ...x, generated: 0 });
+    const changed = strip(d) !== strip(DATA);
+    DATA = d;
+    if (changed && !(document.activeElement && document.activeElement.id === "fq")) render();
+  } catch (e) { $("#livebadge").innerHTML = '<span class="dot"></span>mất kết nối'; }
+}
+render();
+setInterval(() => { if (!paused) refresh(); }, 3000);
+</script>
+</body>
+</html>
