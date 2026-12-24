@@ -86,6 +86,7 @@
   .btn.ghost { background: transparent; }
   .hint { font-size: 13px; color: var(--ink-2); }
   .wrow { display: flex; align-items: center; gap: 10px; padding: 6px 0; flex-wrap: wrap; }
+  .rejform { flex-basis: 100%; display: flex; gap: 8px; } .rejform input { flex: 1; border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; }
   .wrow .w { flex: 1; min-width: 200px; } .wrow .w b { font-weight: 700; }
   .subtabs { margin-top: 22px; }
   .doc { padding-top: 6px; overflow-wrap: anywhere; }
@@ -274,10 +275,17 @@ function tags(c) {
   if (c.waiting.some(x => x.kind === "changes")) t.push(`<span class="tag bad">cần sửa</span>`);
   if (c.kind === "fix") t.push(`<span class="tag" style="background:#efe7fb;color:#5b3a99">bug</span>`);
   if (c.stage === "merged") t.push(`<span class="tag ok">merged</span>`);
-  else if (c.pr) t.push(`<span class="tag ${(c.pr_checks || []).some(x => x.status === "fail") ? "bad" : "warn"}">PR ${esc((c.pr_state || "open").toLowerCase())}</span>`);
+  else if (c.repo_state) {
+    const rs = repoRows(c), n = rs.filter(([, s]) => s.url).length;
+    t.push(`<span class="tag">${rs.length} repo</span>`);
+    if (n) t.push(`<span class="tag ${(c.pr_checks || []).some(x => x.status === "fail") || c.pr_state === "CLOSED" ? "bad" : "warn"}">PR ${rs.filter(([, s]) => s.pr_state === "MERGED").length}/${n} đã merge</span>`);
+  } else if (c.pr) t.push(`<span class="tag ${(c.pr_checks || []).some(x => x.status === "fail") ? "bad" : "warn"}">PR ${esc((c.pr_state || "open").toLowerCase())}</span>`);
   if (c.acceptance_lock) t.push(`<span class="tag" title="Test nghiệm thu đã khoá khi duyệt plan">test nghiệm thu đã khoá</span>`);
   return t.join("");
 }
+// hub: các repo của thay đổi kèm PR từng repo
+const repoRows = c => (c.repos || []).filter(n => (c.repo_state || {})[n]).map(n => [n, c.repo_state[n]]);
+const prLink = u => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>`;
 function filtered() {
   const q = S.q.trim().toLowerCase();
   return DATA.changes.filter(c => {
@@ -385,7 +393,8 @@ function detail(c) {
       ${c.branch ? `<dt>Branch</dt><dd>${esc(c.branch)}</dd>` : ""}
       <dt>Loại</dt><dd>${esc(c.kind || "feat")}</dd>
       <dt>Author</dt><dd>${esc(c.author || "")}</dd>
-      ${c.pr ? `<dt>PR</dt><dd><a href="${esc(c.pr)}" target="_blank" rel="noopener">${esc(c.pr)}</a></dd>` : ""}
+      ${c.repo_state ? repoRows(c).map(([n, s]) => `<dt>${esc(n)}</dt><dd>${s.url ? `${prLink(s.url)} · ${esc((s.pr_state || "").toLowerCase())}${(s.pr_checks || []).some(x => x.status === "fail") ? ` · <span class="tag bad">CI fail</span>` : ""}` : "chưa có PR"} → ${esc(s.target || "?")}</dd>`).join("")
+        : c.pr ? `<dt>PR</dt><dd>${prLink(c.pr)}</dd>` : ""}
       <dt>Rủi ro</dt><dd style="font-family:inherit">${esc(c.risk)} · ${esc(rl.review || "")}${c.risk_why ? ` · <span class="hint">${esc(c.risk_why)}</span>` : ""}</dd>
       ${Object.keys(cm).length ? `<dt>Commit</dt><dd>${Object.entries(cm).filter(([, v]) => v).map(([k, v]) => `${esc(k)} ${esc(v.slice(0, 10))}`).join(" · ")}</dd>` : ""}
       ${c.fixes ? `<dt>Sửa lỗi của</dt><dd>${esc(c.fixes)}</dd>` : ""}
@@ -448,6 +457,22 @@ async function post(path, body) {
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.ok) throw new Error(j.error || r.statusText);
 }
+// Ô góp ý cho nút "Yêu cầu sửa": bấm lần nữa thì đóng. Có blankNote thì được để trống.
+function rejectForm(row, path, body, blankNote = "") {
+  const old = row.querySelector(".rejform");
+  if (old) return old.remove();
+  row.insertAdjacentHTML("beforeend", `<form class="rejform"><input placeholder="Cần sửa gì?${blankNote ? " (không bắt buộc)" : ""}"><button class="btn pri">Gửi</button></form>`);
+  const form = row.querySelector(".rejform"), inp = form.querySelector("input"), send = form.querySelector("button");
+  inp.focus();
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const note = inp.value.trim() || blankNote;
+    if (!note) return inp.focus();
+    send.disabled = true;
+    try { await post(path, { ...body, note }); toast("Đã gửi yêu cầu sửa"); form.remove(); refresh(); }
+    catch (err) { send.disabled = false; toast("Lỗi: " + err.message); }
+  };
+}
 function bindDetail(c) {
   bindPicks(c, viewChanges);
   document.querySelectorAll("[data-sub]").forEach(b => b.onclick = () => { S.sub = b.dataset.sub; save(); viewChanges(); });
@@ -459,17 +484,8 @@ function bindDetail(c) {
   document.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => {
     try { await post("/api/approve", { change: c.dir, file: b.dataset.approve }); toast(`Đã duyệt ${b.dataset.approve}`); refresh(); } catch (e) { toast("Lỗi: " + e.message); }
   });
-  document.querySelectorAll("[data-reject]").forEach(b => b.onclick = async () => {
-    const row = b.closest(".wrow");
-    if (!row.querySelector("input")) {
-      row.insertAdjacentHTML("beforeend", `<div style="flex-basis:100%;display:flex;gap:8px"><input placeholder="Cần sửa gì?" style="flex:1;border:1px solid var(--line);border-radius:7px;padding:6px 10px"><button class="btn pri">Gửi</button></div>`);
-      const inp = row.querySelector("input"); inp.focus(); paused = true;
-      row.querySelector("div .btn.pri").onclick = async () => {
-        if (!inp.value.trim()) return inp.focus();
-        try { await post("/api/reject", { change: c.dir, file: b.dataset.reject, note: inp.value.trim() }); toast("Đã gửi yêu cầu sửa"); paused = false; refresh(); } catch (e) { toast("Lỗi: " + e.message); }
-      };
-    }
-  });
+  document.querySelectorAll("[data-reject]").forEach(b => b.onclick = () =>
+    rejectForm(b.closest(".wrow"), "/api/reject", { change: c.dir, file: b.dataset.reject }));
 }
 
 /* ---------- trang cho người: lựa chọn, brief, hàng chờ (0.6.0) ---------- */
@@ -511,7 +527,7 @@ function briefHTML(c, f) {
   const files = f.files || [];
   return `${f.merged ? `<div class="box miss"><h4>Bản cũ</h4>Thay đổi đã merge${f.merged_at ? ` ngày ${esc(day(f.merged_at))}` : ""}. Brief này chỉ còn để tra lại.</div>` : ""}
     <div class="meta" style="margin-bottom:12px">${riskTag(c)}<span>${esc(f.risk_review || "")}</span>${c.branch ? `<span class="mono">${esc(c.branch)}</span>` : ""}${f.base ? `<span class="mono">từ ${esc(f.base)}</span>` : ""}
-      ${f.review_policy ? `<span>chính sách review: <code>${esc(f.review_policy)}</code></span>` : ""}${c.pr ? `<a href="${esc(c.pr)}" target="_blank" rel="noopener">PR</a>` : ""}</div>
+      ${f.review_policy ? `<span>chính sách review: <code>${esc(f.review_policy)}</code></span>` : ""}${c.repo_state ? repoRows(c).filter(([, s]) => s.url).map(([n, s]) => `<a href="${esc(s.url)}" target="_blank" rel="noopener">PR ${esc(n)}</a>`).join(" ") : c.pr ? `<a href="${esc(c.pr)}" target="_blank" rel="noopener">PR</a>` : ""}</div>
     <div class="doc">${md(c.docs["brief.md"])}</div>
     <div class="doc"><h2>Phần flowkit tự lấy từ repo</h2>
       ${f.acceptance ? `<h3>Tiêu chí nghiệm thu (spec.md)</h3>${md(f.acceptance)}` : ""}
@@ -762,7 +778,7 @@ function viewRunner() {
         return `<tr><td>${i + 1}</td><td>${esc(it.change)}${c ? `<div class="hint">${esc(c.title)}</div>` : ""}</td>
         <td>${c ? esc(L[c.stage]) : "?"}</td><td>${esc(L[it.until] || it.until)}</td><td>${esc(it.max_minutes)} / ${esc(it.max_turns)}</td></tr>`; }).join("")}
       </tbody></table>
-      ${p.rejected ? `<p class="hint">Bạn đã yêu cầu sửa: ${esc(p.rejected.note || "")}</p>` : ""}
+      ${p.rejected ? `<p class="hint">Bạn đã yêu cầu sửa: ${esc(p.rejected.note || "")}. Gõ <code>/flowkit:night</code> trong Claude Code để Claude sửa plan theo góp ý.</p>` : ""}
       ${live ? `<div class="filters" style="margin-top:12px">
         ${!ap ? `<button class="pill on" id="napprove">${nightArmed === "approve" ? "Bấm lần nữa để duyệt" : "Duyệt plan"}</button>` : ""}
         ${!n.running ? `<button class="pill" id="nreject">${ap ? "Mở khoá để sửa" : "Yêu cầu sửa"}</button>` : ""}
@@ -783,7 +799,10 @@ function viewRunner() {
     nightArmed = null; fn(); }; };
   arm("napprove", "approve", () => nightAct("approve"));
   arm("nstop", "stop", () => nightAct("stop"));
-  const rj = $("#nreject"); if (rj) rj.onclick = () => nightAct("reject", { note: "mở khoá từ board để sửa" });
+  const rj = $("#nreject"); if (rj) rj.onclick = () => {
+    if (nightArmed) { nightArmed = null; viewRunner(); } // huỷ "bấm lần nữa", kẻo hẹn giờ vẽ lại làm mất chữ
+    rejectForm($("#nreject").closest(".filters"), "/api/night/reject", { date: n.dir }, ap ? "mở khoá để sửa" : "");
+  };
 }
 
 /* ---------- live ---------- */
@@ -799,7 +818,8 @@ async function refresh() {
   } catch (e) { $("#livebadge").innerHTML = '<span class="dot"></span>mất kết nối'; }
 }
 render();
-setInterval(() => { if (!paused) refresh(); }, 3000);
+// đang gõ góp ý thì không vẽ lại, kẻo mất chữ
+setInterval(() => { if (!paused && !$(".rejform")) refresh(); }, 3000);
 </script>
 </body>
 </html>

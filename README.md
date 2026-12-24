@@ -7,7 +7,7 @@ Intent → Spec → Plan → Build (test trước) → Review → Pull request �
             ↑ người duyệt   ↑ người duyệt
 ```
 
-> **Trạng thái: 0.8.0, thử nghiệm.** `flow.py` và các cổng đã được test bằng kịch bản, nhưng luồng đầy đủ chưa được kiểm chứng với Claude thật. Hãy thử một thay đổi nhỏ trước, và chưa nên chạy qua đêm trên dự án quan trọng.
+> **Trạng thái: 0.9.0, thử nghiệm.** `flow.py` và các cổng đã được test bằng kịch bản, nhưng luồng đầy đủ chưa được kiểm chứng với Claude thật. Hãy thử một thay đổi nhỏ trước, và chưa nên chạy qua đêm trên dự án quan trọng.
 
 ## Cài
 
@@ -29,7 +29,7 @@ Các lệnh `/flowkit:...` gõ trong Claude Code, tại thư mục dự án (là
 1. `/flowkit:init`: tạo `.flow/`, đoán lệnh lint/test/build. Soát lại `stack.checks` trong `.flow/config.json`: sai lệnh thì check đỏ mãi hoặc xanh giả.
 2. `/flowkit:setup`: chốt convention, kiến trúc, cách thiết kế với bạn và tạo 3 skill riêng của dự án.
 3. **Dán deny rule**: gõ `/flowkit:suggest settings`, rồi tự dán kết quả vào `.claude/settings.json` (đã có file thì gộp vào). Thiếu bước này thì việc Claude không tự duyệt thay bạn chỉ là lời dặn, không có gì chặn.
-4. Commit `.flow/`, `.claude/settings.json` và `.claude/skills/`.
+4. Commit `.flow/`, `.claude/settings.json` và `.claude/skills/` (có thể để tới PR đầu tiên).
 
 **Thay đổi đầu tiên** (lane S: sửa nhỏ, không có cổng duyệt)
 
@@ -51,10 +51,29 @@ Các lệnh `/flowkit:...` gõ trong Claude Code, tại thư mục dự án (là
 /flowkit:next            build → review → PR
 ```
 
+- **PR là bước cuối.** Từ intent tới review, Claude làm ngay trên thư mục đang mở, không tách nhánh, không commit, không push. Git trên máy chỉ dùng để so diff khi review. Xong hết mới tới `/flowkit:pr`: tách nhánh, commit, push, mở PR, và hỏi bạn trước. (Chạy đêm là ngoại lệ: runner commit lên nhánh riêng trên máy, không push.)
 - Claude có thể đưa ra các câu hỏi thiết kế để bạn chọn trước khi chốt spec: chọn trên board hoặc gõ `/flowkit:approve pick`.
 - Muốn yêu cầu sửa: `/flowkit:approve spec --reject "góp ý"`.
 - Không muốn gõ lệnh duyệt: mở `/flowkit:board` và bấm **Duyệt**.
 - Không nhớ đang ở đâu: `/flowkit:status`. Xem mọi việc đang chờ bạn: `/flowkit:queue`.
+
+### Nhiều repo: một thay đổi, mỗi repo con một PR
+
+Thư mục tổng chứa nhiều git repo con (vd `api/`, `web/`) thì chạy `/flowkit:init` ở thư mục tổng. Bản thân thư mục tổng không cần là git repo. `repos` trong `.flow/config.json` liệt kê tên các thư mục con; check của repo nào thì ghi `"cwd": "<repo>"`.
+
+```
+/flowkit:new thêm mã giảm giá, chạm api và web --lane M
+/flowkit:next            spec → plan → build → review cho cả hai repo cùng lúc
+/flowkit:pr              xem trước, bạn đồng ý một lần, flowkit mở PR ở từng repo có sửa
+```
+
+- Mở Claude Code ở thư mục tổng. Repo con có `.flow/` riêng vẫn dùng độc lập được; lệnh chạy bên trong nó sẽ theo `.flow/` của nó.
+- **Việc đang làm dở không lẫn vào PR.** Lúc tạo thay đổi, flowkit chụp hiện trạng từng repo con; review và PR chỉ lấy phần sửa sau đó, tách theo từng dòng. Chỗ không tách được (sửa trùng dòng với việc dở) thì flowkit dừng và hỏi, chưa đẩy repo nào.
+- **Không đụng thư mục của bạn.** Commit được dựng riêng: không đổi nhánh, không stash, không động vào phần đã `git add`. Vì vậy sau khi merge, code vẫn nằm chưa commit trong repo con; flowkit in cách dọn trước khi `git pull`. Hook pre-commit của repo cũng không chạy cho commit này (CI vẫn chạy).
+- **PR trỏ về nhánh repo con đang đứng lúc tạo thay đổi.** Nhánh đó phải có trên remote; đổi bằng `flow.py pr-plan --base <repo>=<nhánh>`.
+- PR được gắn link chéo. CI đỏ hay cần sửa thêm thì `/flowkit:pr` thêm commit vào PR đang mở. Mọi PR merge xong thì thay đổi mới sang Merged.
+- Cần `gh` đã đăng nhập. Chưa hỗ trợ chạy đêm, `ship`, và submodule nằm trong repo con. File chưa track mà không bị gitignore được chép vào `.git` của repo con cho tới khi thay đổi merge (không được push); thay đổi bỏ dở thì xoá bằng `flow.py repo-clean --change <id>`.
+- Dán lại `/flowkit:suggest settings`: có thêm rule hỏi bạn trước khi `pr-push`.
 
 Checklist đầy đủ cho một dự án (CI, bảo vệ nhánh, kiểm tra UI, mẫu Laravel) ở [SETUP.md](SETUP.md).
 
@@ -229,6 +248,7 @@ Ba trang HTML nằm **trên máy** (không gửi đi đâu), mở bằng trình 
 | review (practice ui-verify, diff đổi file giao diện) | review.md có mục `## Kiểm tra UI`, và có ảnh trong `.flow/changes/<id>/ui/` hoặc dòng `Không kiểm được: <lý do>` |
 | bắt đầu pr (mức critical) | review.md đã được người duyệt |
 | bắt đầu mọi bước sau intent (sự cố) | Người đã phân loại "sửa ngay" |
+| gắn link PR (`flow.py pr <url>`) | Thay đổi đã qua build và review |
 | pr | Có link PR, PR đã **merge** (`flow.py pr-sync` đọc qua `gh`, hoặc bạn gõ `flow.py merged`); khi bật ci-green thì CI không fail |
 
 Luật chung cho mọi lệnh nằm ở `RULES.md` (mỗi luật kèm lý do). Claude được dặn không tự chạy `approve` / `reject` và không dùng `--force` khi bạn chưa bảo. Muốn chặn hẳn: dán deny rule từ `flow.py suggest settings`.
@@ -318,4 +338,5 @@ Gỡ plugin không xoá `.flow/` và `.claude/skills/` trong các dự án. Dự
 | `còn N chỗ [[...]] chưa điền` | Tài liệu còn chỗ trống từ khung mẫu; bảo Claude điền tiếp |
 | Claude bị chặn khi định dừng ở bước Build | Stop hook thấy check nhanh còn fail. Sửa check, hoặc tắt bằng `"stop_hook": {"enabled": false}` trong `.flow/config.json` |
 | Check luôn đỏ dù code đúng | Lệnh trong `stack.checks` không khớp dự án; sửa trong `.flow/config.json` |
+| `pr-plan` báo CHẶN ở hub | Nhánh đích chưa đẩy lên remote, hoặc file dính với việc dở có sẵn. Lệnh in rõ file, lý do và cách xử lý |
 | PR đã merge mà thay đổi vẫn ở bước Pull request | Gõ `/flowkit:pr`. Không có `gh` thì Claude in lệnh `flow.py merged` để bạn tự gõ |

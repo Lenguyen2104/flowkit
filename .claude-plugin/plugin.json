@@ -1,6 +1,6 @@
 {
   "name": "flowkit",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Spec Kit đơn giản cho Claude Code, dùng được với mọi ngôn ngữ: Intent → Spec → Plan → Build → Review → PR, có cổng người duyệt và Flow Board.",
   "author": { "name": "letannguyen" }
 }
