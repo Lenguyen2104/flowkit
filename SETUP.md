@@ -9,7 +9,7 @@ Cột "Ai làm": **Claude** là `/flowkit:init` tự làm (bạn chỉ soát l�
 
 | # | Việc | Ai làm | Cách |
 |---|---|---|---|
-| 0.1 | Cài flowkit | Bạn | `claude plugin marketplace add <thư mục flowkit>` rồi `claude plugin install flowkit@flowkit` |
+| 0.1 | Cài flowkit | Bạn | `claude plugin marketplace add Lenguyen2104/flowkit` rồi `claude plugin install flowkit@flowkit` |
 | 0.2 | `python3` 3.9+ và `git` | Bạn | `python3 --version`, `git --version` |
 | 0.3 | Ponytail | **Không cần** | Đã chép sẵn trong flowkit (`vendor/ponytail/`). Cài plugin Ponytail riêng chỉ thêm hook đếm chi phí, flowkit không dùng |
 | 0.4 | (nên có) Playwright cho kiểm tra UI | Bạn | Plugin Playwright MCP, hoặc trong dự án: `npm i -D @playwright/test && npx playwright install chromium` |
