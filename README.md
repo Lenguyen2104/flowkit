@@ -7,18 +7,58 @@ Intent → Spec → Plan → Build (test trước) → Review → Pull request �
             ↑ người duyệt   ↑ người duyệt
 ```
 
+> **Trạng thái: 0.8.0, thử nghiệm.** `flow.py` và các cổng đã được test bằng kịch bản, nhưng luồng đầy đủ chưa được kiểm chứng với Claude thật. Hãy thử một thay đổi nhỏ trước, và chưa nên chạy qua đêm trên dự án quan trọng.
+
 ## Cài
+
+Cần Claude Code, `git` và `python3` 3.9+. Không cần cài thư viện Python nào. Có `gh` thì flowkit đọc được trạng thái PR và CI.
 
 ```bash
 claude plugin marketplace add Lenguyen2104/flowkit
 claude plugin install flowkit@flowkit
 ```
 
-Cần `python3` (3.9+). Không cần cài thư viện nào.
+Mở phiên Claude Code mới để nạp plugin, rồi gõ `/flowkit:` để xem danh sách lệnh.
 
-Đưa vào một dự án: `/flowkit:init` rồi `/flowkit:setup`; checklist đầy đủ ở [SETUP.md](SETUP.md).
+## Bắt đầu nhanh
 
-## Dùng
+Các lệnh `/flowkit:...` gõ trong Claude Code, tại thư mục dự án (là git repo).
+
+**Một lần cho mỗi dự án**
+
+1. `/flowkit:init`: tạo `.flow/`, đoán lệnh lint/test/build. Soát lại `stack.checks` trong `.flow/config.json`: sai lệnh thì check đỏ mãi hoặc xanh giả.
+2. `/flowkit:setup`: chốt convention, kiến trúc, cách thiết kế với bạn và tạo 3 skill riêng của dự án.
+3. **Dán deny rule**: gõ `/flowkit:suggest settings`, rồi tự dán kết quả vào `.claude/settings.json` (đã có file thì gộp vào). Thiếu bước này thì việc Claude không tự duyệt thay bạn chỉ là lời dặn, không có gì chặn.
+4. Commit `.flow/`, `.claude/settings.json` và `.claude/skills/`.
+
+**Thay đổi đầu tiên** (lane S: sửa nhỏ, không có cổng duyệt)
+
+```
+/flowkit:new sửa lỗi tổng tiền giỏ hàng bị âm --lane S
+/flowkit:next
+```
+
+`/flowkit:next` tự làm các bước kế: plan → build → review, và dừng khi cần bạn. Claude hỏi bạn trước khi commit, push và mở PR. Bạn merge PR xong thì gõ `/flowkit:pr` để cập nhật trạng thái.
+
+**Tính năng thường** (lane M: bạn duyệt spec và plan)
+
+```
+/flowkit:new thêm mã giảm giá cho giỏ hàng --lane M
+/flowkit:next            viết spec, dừng chờ bạn
+/flowkit:approve spec    in lệnh duyệt để bạn tự gõ
+/flowkit:next            viết plan và test nghiệm thu, dừng chờ bạn
+/flowkit:approve plan
+/flowkit:next            build → review → PR
+```
+
+- Claude có thể đưa ra các câu hỏi thiết kế để bạn chọn trước khi chốt spec: chọn trên board hoặc gõ `/flowkit:approve pick`.
+- Muốn yêu cầu sửa: `/flowkit:approve spec --reject "góp ý"`.
+- Không muốn gõ lệnh duyệt: mở `/flowkit:board` và bấm **Duyệt**.
+- Không nhớ đang ở đâu: `/flowkit:status`. Xem mọi việc đang chờ bạn: `/flowkit:queue`.
+
+Checklist đầy đủ cho một dự án (CI, bảo vệ nhánh, kiểm tra UI, mẫu Laravel) ở [SETUP.md](SETUP.md).
+
+## Các lệnh
 
 | Lệnh | Việc |
 |---|---|
@@ -253,3 +293,29 @@ python3 <plugin>/scripts/flow.py run              chạy thật (trong terminal)
 - **Claude biết giới hạn thật**: prompt ghi số phút, số lượt, ngân sách còn lại và giờ kết thúc; trong lượt, `flow.py clock` (hoặc `flow.py status`) in còn bao lâu. Prompt dặn dùng hết thời gian để làm cho đúng, không dừng chỉ để báo tiến độ, không cần viết ghi chú bàn giao (lượt sau đọc lại tasks.md và `.flow/`).
 - Sổ vấn đề `.flow/runs/<ngày>/issues.md` ghi: gặp cổng duyệt, thiếu quyết định, hết phút, `claude` lỗi, hai lượt liền không tiến (kẹt, bỏ qua), Stop hook bỏ cuộc, và **sự cố Claude tự báo** bằng `flow.py issue "<chuyện gì>" --kind <loại> --need "<cần gì>" [--blocking]` (thiếu file, credential hỏng, tool lỗi im lặng, lệnh bị auto mode chặn, test nghiệm thu sai). `--blocking` làm runner dừng thay đổi đó sau lượt hiện tại. Dòng `CẦN NGƯỜI:` cuối câu trả lời vẫn được đọc như cũ. Trên cloud, `issue` ghi vào `.flow/changes/<id>/night-issues.md`. Sáng xem `report.md` và tab Runner.
 - Không push lên nhánh chính, không merge, không mở PR, không tự duyệt. Mặc định trong `night` của config: 6 giờ, 5 thay đổi, 90 phút và 150 lượt mỗi thay đổi, commit lên nhánh riêng.
+
+## Cập nhật, gỡ cài đặt
+
+```bash
+# Cập nhật, rồi mở phiên mới
+claude plugin marketplace update flowkit
+claude plugin update flowkit@flowkit
+
+# Gỡ
+claude plugin uninstall flowkit@flowkit
+claude plugin marketplace remove flowkit
+```
+
+Gỡ plugin không xoá `.flow/` và `.claude/skills/` trong các dự án. Dự án khởi tạo từ bản cũ chạy `flow.py tier <tier đang dùng>` để nhận practice mới.
+
+## Lỗi thường gặp
+
+| Hiện tượng | Cách xử lý |
+|---|---|
+| Không thấy lệnh `/flowkit:...` | Mở phiên mới; kiểm tra bằng `claude plugin list` |
+| `Chưa có .flow/ ở thư mục này hay thư mục cha` | Chạy `/flowkit:init` tại thư mục gốc dự án |
+| `/flowkit:next` không làm tiếp | Đang chờ bạn duyệt hoặc chọn. Xem bằng `/flowkit:status` hoặc `/flowkit:queue` |
+| `còn N chỗ [[...]] chưa điền` | Tài liệu còn chỗ trống từ khung mẫu; bảo Claude điền tiếp |
+| Claude bị chặn khi định dừng ở bước Build | Stop hook thấy check nhanh còn fail. Sửa check, hoặc tắt bằng `"stop_hook": {"enabled": false}` trong `.flow/config.json` |
+| Check luôn đỏ dù code đúng | Lệnh trong `stack.checks` không khớp dự án; sửa trong `.flow/config.json` |
+| PR đã merge mà thay đổi vẫn ở bước Pull request | Gõ `/flowkit:pr`. Không có `gh` thì Claude in lệnh `flow.py merged` để bạn tự gõ |
