@@ -5,7 +5,7 @@ description: "Practice flowkit pha Close: tự review (self-review), reviewer đ
 
 # reviewing-a-change
 
-Chuẩn bị: ghi diff đầy đủ (`git diff <nhánh gốc>...HEAD` cộng thay đổi chưa commit) ra file tạm.
+Chuẩn bị: ghi diff đầy đủ ra file tạm bằng `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" diff` (gồm phần chưa commit và file mới; ở hub gộp mọi repo con, đường dẫn có tên repo đứng đầu).
 
 ## self-review
 Đọc toàn bộ diff, đối chiếu intent.md: có làm thừa, làm thiếu, để lại code debug, TODO, file rác không.

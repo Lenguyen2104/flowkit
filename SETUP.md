@@ -18,7 +18,7 @@ Cột "Ai làm": **Claude** là `/flowkit:init` tự làm (bạn chỉ soát l�
 
 | # | Việc | Ai làm | Cách |
 |---|---|---|---|
-| 1.1 | Dự án là git repo, đang ở nhánh sạch | Bạn | Runner đêm cần git (mỗi thay đổi một worktree, một nhánh) |
+| 1.1 | Dự án là git repo, đang ở nhánh sạch | Bạn | Runner đêm cần git (mỗi thay đổi một worktree, một nhánh). Hub nhiều repo: thư mục tổng không cần git, từng repo con phải có git và remote |
 | 1.2 | Chạy init | Bạn gõ, Claude làm | `/flowkit:init <tên> \| <north star>`: tạo `.flow/`, nhận diện stack, điền constitution, hỏi lại chỗ không chắc |
 | 1.2b | Chạy setup | Bạn gõ, Claude làm | `/flowkit:setup`: làm mục 2–4 dưới đây cùng bạn |
 | 1.3 | Commit `.flow/` | Bạn | `config.json`, `constitution.md`, `decisions/`, `changes/` đi cùng repo; `.flow/.gitignore` đã bỏ file local |

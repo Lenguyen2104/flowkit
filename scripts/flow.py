@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import unicodedata
 import webbrowser
@@ -238,6 +239,11 @@ class Change:
             return Path(wd)
         return self.project.root
 
+    @property
+    def hub(self) -> bool:
+        """Thay đổi của hub nhiều repo: có mốc riêng cho từng repo con."""
+        return bool(self.status.get("repo_state"))
+
     def save(self) -> None:
         self.status["updated"] = now()
         write_json(self.dir / "status.json", self.status)
@@ -266,6 +272,10 @@ class Change:
         return need
 
     def record_head(self, key: str = "head") -> None:
+        if self.hub:
+            for name, root, st in hub_targets(self):
+                st["reviewed"] = live_tree(self, name, root)
+            return
         sha = git(self.code_root, "rev-parse", "HEAD")
         if sha:
             self.status.setdefault("commits", {})[key] = sha
@@ -309,6 +319,14 @@ class Change:
 
     def artifact_problems(self, stage: str) -> list[str]:
         """Những gì còn thiếu để coi bước `stage` là xong."""
+        try:
+            return self._artifact_problems(stage)
+        except FlowError as e:
+            if not self.hub:
+                raise
+            return [f"không đọc được repo con: {e}"]
+
+    def _artifact_problems(self, stage: str) -> list[str]:
         probs: list[str] = []
 
         def need_doc(name: str):
@@ -514,7 +532,9 @@ class Change:
             note = own.get("note") or ""
             return {"text": f"Sửa {own['file']} theo góp ý: {note}".strip(),
                     "prompt": f"/flowkit:{stage} {cid} sửa theo góp ý: {note}".strip(), "blocked": False}
-        if stage == "pr" and not self.status.get("pr") and pr_engine(self.project) == "ship":
+        if stage == "pr" and self.hub and self.status.get("pr_state") == "CLOSED":
+            return {"text": "Có PR bị đóng mà chưa merge: mở lại trên GitHub rồi đồng bộ", "prompt": "flow.py pr-sync", "blocked": True}
+        if stage == "pr" and not self.status.get("pr") and not self.hub and pr_engine(self.project) == "ship":
             return {"text": "Gõ /ship để commit, push và mở PR (Claude không tự gọi được /ship), rồi chạy flow.py pr-sync",
                     "prompt": "/ship", "blocked": True}
         if stage == "pr" and self.status.get("pr"):
@@ -552,22 +572,9 @@ def ui_cfg(p: "Project") -> dict:
     return {**DEFAULT_UI_VERIFY, **(p.config.get("ui_verify") or {})}
 
 
-def changed_files(c: "Change") -> list[str]:
-    """File code đổi so với commit gốc của thay đổi, cộng file mới chưa track; bỏ .flow/ và .flowkit/."""
-    root, base = c.code_root, (c.status.get("commits") or {}).get("base")
-    skip = (".flow/", ".flowkit/")
-    out = []
-    if base:
-        out = [f for f in git(root, "diff", "--name-only", base).splitlines() if f and not f.startswith(skip)]
-    out += [f for f in git(root, "ls-files", "--others", "--exclude-standard").splitlines()
-            if f and not f.startswith(skip) and f not in out]
-    return out
-
-
 def ui_files(c: "Change") -> list[str]:
     pats = ui_cfg(c.project)["paths"]
-    hit = lambda f: any(fnmatch.fnmatch(f, x) or (x.startswith("**/") and fnmatch.fnmatch(f, x[3:])) for x in pats)
-    return [f for f in changed_files(c) if hit(f)]
+    return [f for f in changed_files(c) if path_hit(c, f, pats)]
 
 
 def ui_shots(c: "Change") -> list[str]:
@@ -613,6 +620,8 @@ def risk_cfg(p: "Project") -> dict:
 
 def changed_files(c: "Change") -> list[str]:
     """File code thay đổi so với commit gốc của thay đổi (đã commit và chưa commit), bỏ .flow/."""
+    if c.hub:
+        return sorted(f"{n}/{f}" for n, r, a, b in hub_ranges(c) for f in tree_files(r, a, b) if not f.startswith(OWN_DIRS))
     base = (c.status.get("commits") or {}).get("base")
     root = c.code_root
     names: set[str] = set()
@@ -626,9 +635,12 @@ def changed_files(c: "Change") -> list[str]:
 def risk_problems(c: "Change") -> list[str]:
     """Diff chạm critical_paths mà thay đổi chưa ở mức critical: phải có người nâng mức trước khi đi tiếp."""
     pats = risk_cfg(c.project).get("critical_paths") or []
-    if not pats or c.risk == "critical":
+    if not pats or c.risk == "critical" or (c.hub and c.status["stage"] == "merged"):
         return []
-    hits = [f for f in changed_files(c) if any(fnmatch.fnmatch(f, pt) for pt in pats)]
+    try:
+        hits = [f for f in changed_files(c) if (path_hit(c, f, pats) if c.hub else any(fnmatch.fnmatch(f, pt) for pt in pats))]
+    except FlowError as e:
+        return [f"không đọc được diff: {e}"]
     if not hits:
         return []
     return [f"diff chạm vùng critical ({', '.join(hits[:5])}{'…' if len(hits) > 5 else ''}) nhưng mức rủi ro là "
@@ -637,7 +649,12 @@ def risk_problems(c: "Change") -> list[str]:
 
 def review_policy(c: "Change") -> str | None:
     """Đường dẫn chính sách review của nhóm (REVIEW.md) nếu repo có."""
-    for rel in (c.project.config.get("review") or {}).get("policy_paths") or ["REVIEW.md", ".github/REVIEW.md", "docs/REVIEW.md"]:
+    rels = (c.project.config.get("review") or {}).get("policy_paths") or ["REVIEW.md", ".github/REVIEW.md", "docs/REVIEW.md"]
+    if c.hub:  # chính sách của hub và của từng repo đã khai
+        got = [next((pre + rel for rel in rels if (c.code_root / pre / rel).is_file()), None)
+               for pre in ["", *(f"{n}/" for n in c.status["repos"])]]
+        return ", ".join(x for x in got if x) or None
+    for rel in rels:
         if (c.code_root / rel).is_file():
             return rel
     return None
@@ -659,9 +676,12 @@ def acceptance_files(c: "Change") -> dict:
     """{đường dẫn tương đối: sha256} của mọi file test nghiệm thu trong thư mục code của thay đổi."""
     root = c.code_root
     out = {}
-    for pat in acceptance_cfg(c.project)["paths"]:
-        for f in root.glob(pat):
-            if f.is_file() and ".git" not in f.parts:
+    # ở hub: mẫu tính từ gốc hub hoặc từ gốc từng repo đã khai
+    tops = [root, *(root / n for n in c.status["repos"])] if c.hub else [root]
+    other = set(hub_repos(c.project)) - set(c.status["repos"]) if c.hub else set()
+    for top, pat in ((x, y) for x in tops for y in acceptance_cfg(c.project)["paths"]):
+        for f in top.glob(pat):
+            if f.is_file() and ".git" not in f.parts and f.relative_to(root).parts[0] not in other:
                 out[f.relative_to(root).as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
     return dict(sorted(out.items()))
 
@@ -831,13 +851,21 @@ def doctor_items(root: Path) -> list[dict]:
     def add(group, name, ok, fix, who="Claude", level="bắt buộc"):
         items.append({"group": group, "name": name, "status": "ok" if ok is True else ("thiếu" if ok is False else str(ok)),
                       "fix": "" if ok is True else fix, "who": who, "level": level})
-    add("Khởi tạo", "git repo", bool(git(root, "rev-parse", "--is-inside-work-tree")), "git init", "Bạn")
+    is_git = bool(git(root, "rev-parse", "--is-inside-work-tree"))
+    kids = hub_repos(Project(root)) if (root / ".flow" / "config.json").is_file() else {}
+    if kids:
+        lost = [x for x in Project(root).config.get("repos") or [] if x not in kids]
+        add("Khởi tạo", f"hub {len(kids)} git repo con", not lost,
+            f"không phải thư mục con có git riêng: {', '.join(lost)}; sửa repos trong .flow/config.json", "Bạn")
+    else:
+        add("Khởi tạo", "git repo", is_git, "git init", "Bạn")
     cfg_path = root / ".flow" / "config.json"
     add("Khởi tạo", ".flow/ đã init", cfg_path.is_file(), "/flowkit:init", "Bạn gõ")
     if not cfg_path.is_file():
         return items
     p = Project(root)
-    add("Khởi tạo", ".flow/ đã commit", bool(git(root, "ls-files", ".flow/config.json")), "git add .flow && git commit", "Bạn")
+    if is_git or not kids:
+        add("Khởi tạo", ".flow/ đã commit", bool(git(root, "ls-files", ".flow/config.json")), "git add .flow && git commit", "Bạn")
     stack = p.config.get("stack", {})
     checks = stack.get("checks") or []
     add("Bắt buộc", "stack.checks có lệnh", bool(checks), "sửa stack.checks trong .flow/config.json")
@@ -920,13 +948,20 @@ def cmd_init(a) -> None:
     cfg["north_star"] = a.north_star or ""
     cfg["stack"] = detect_stack(root)
     cfg["repos"] = [root.name]
+    kids = sorted(d for d in root.iterdir() if d.is_dir() and not d.is_symlink() and (d / ".git").is_dir())
+    if len(kids) > 1 and cfg["stack"]["name"] != "unknown":
+        print(f"Có {len(kids)} git repo con. Muốn dùng làm hub nhiều repo thì ghi tên chúng vào repos trong .flow/config.json.", file=sys.stderr)
+    elif len(kids) > 1:  # thư mục tổng của nhiều repo: check của từng repo chạy trong thư mục của nó
+        cfg["repos"] = [d.name for d in kids]
+        cfg["stack"] = {"name": "hub", "checks": [{**ch, "name": f"{d.name}:{ch['name']}", "cwd": str(Path(d.name) / ch.get("cwd", ""))}
+                                                  for d in kids for ch in detect_stack(d).get("checks") or []]}
     write_json(cfg_path, cfg)
     (flow / "changes").mkdir(parents=True, exist_ok=True)
     (flow / "decisions").mkdir(parents=True, exist_ok=True)
     if not (flow / "constitution.md").exists():
         shutil.copy(TEMPLATES / "constitution.md", flow / "constitution.md")
     ensure_gitignore(flow)
-    print(json.dumps({"root": str(root), "config": str(cfg_path), "stack": cfg["stack"]}, ensure_ascii=False, indent=2))
+    print(json.dumps({"root": str(root), "config": str(cfg_path), "repos": cfg["repos"], "stack": cfg["stack"]}, ensure_ascii=False, indent=2))
     print("Gợi ý deny rule, CI, CODEOWNERS để bạn tự dán: flow.py suggest all")
 
 
@@ -966,6 +1001,20 @@ def create_change(p: "Project", title: str, lane: str | None = None, kind: str =
     num = f"{(max(nums) + 1) if nums else 1:03d}"
     slug = slugify(slug or title)
     d = p.changes_dir / f"{num}-{slug}"
+    kids, states = hub_repos(p), {}
+    if kids:
+        bad = [x for x in repos or [] if x not in kids]
+        if bad:
+            raise FlowError(f"Không phải repo con của hub: {', '.join(bad)}. Có: {', '.join(kids)}")
+        repos = list(dict.fromkeys(repos or kids))
+        # chụp cả repo chưa khai: khai bù giữa chừng vẫn tính đủ, và biết khi code lan sang repo ngoài phạm vi
+        for name, root in kids.items():
+            try:
+                states[name] = take_baseline(p, num, root)
+            except FlowError as e:
+                if name in repos:
+                    raise
+                print(f"! chưa lấy được mốc cho repo chưa khai: {e}", file=sys.stderr)
     d.mkdir(parents=True)
     tpl = read_text(TEMPLATES / "intent.md").replace("{{title}}", title)
     if intent_prefix:
@@ -982,6 +1031,8 @@ def create_change(p: "Project", title: str, lane: str | None = None, kind: str =
         "approvals": [], "checks": [], "pr": None,
         "commits": {"base": base} if base else {}, "links": [],
     }
+    if states:
+        c.status["repo_state"] = states
     if risk_why:
         c.status["risk_why"] = risk_why
     if fixes:
@@ -1134,15 +1185,23 @@ def cmd_reverted(a) -> None:
     print(f"{c.dir.name}: đã ghi nhận bị revert. Nên thêm ca eval cho reviewer: flow.py eval add --change {c.id} ...")
 
 
+def all_commits(c: "Change", base: bool = True) -> list[str]:
+    """Mọi commit đã ghi của thay đổi, kể cả ở repo con. Không tính ảnh chụp mốc."""
+    cm = c.status.get("commits") or {}
+    out = [v for k, v in cm.items() if v and (base or v != cm.get("base"))]
+    return out + [st[k] for st in c.status.get("repo_state", {}).values() for k in ("commit", "merge") if st.get(k)]
+
+
 def cmd_which(a) -> None:
     """Tìm thay đổi chứa một commit (theo commit đã ghi, hoặc dòng Flowkit-Change trong commit message)."""
     p = Project(find_root())
     sha = a.sha.strip()
-    full = git(p.root, "rev-parse", sha) or sha
+    roots = [p.root, *hub_repos(p).values()]
+    full = next((x for r in roots if (x := git(r, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"))), sha)
     hits = [c for c in p.all_changes() if any(v and (v.startswith(sha) or v == full)
-                                               for v in (c.status.get("commits") or {}).values())]
+                                               for v in all_commits(c))]
     if not hits:
-        msg = git(p.root, "log", "-1", "--format=%B", full)
+        msg = next((x for r in roots if (x := git(r, "log", "-1", "--format=%B", full))), "")
         m = re.search(r"^Flowkit-Change:\s*(\S+)", msg, re.M)
         if m:
             try:
@@ -1221,7 +1280,8 @@ def status_dict(c: Change) -> dict:
         "pr": c.status.get("pr"), "pr_state": c.status.get("pr_state"),
         "acceptance_lock": bool(c.status.get("acceptance_lock")),
         "risk": c.risk, "risk_review": c.risk_def().get("review"), "risk_problems": risk_problems(c),
-        "commits": c.status.get("commits") or {}, "links": c.status.get("links") or [],
+        "commits": c.status.get("commits") or {}, "repos": c.status.get("repos") or [],
+        "repo_state": c.status.get("repo_state") or {}, "links": c.status.get("links") or [],
         "fixes": c.status.get("fixes"), "triage": c.status.get("triage"), "closed": c.status.get("closed"),
         "review_policy": review_policy(c), "review_mode": review_mode(c.project),
         "clock": clock_info(),
@@ -1299,6 +1359,12 @@ def cmd_status(a) -> None:
     cm = s["commits"]
     if cm:
         print("  commit: " + ", ".join(f"{k} {v[:10]}" for k, v in cm.items() if v))
+    for name, st in c.status.get("repo_state", {}).items():
+        if name in c.status["repos"]:
+            print(f"  repo {name}: {st.get('url') or 'chưa có PR'}" + (f" · {st['pr_state']}" if st.get("pr_state") else "")
+                  + f" → {st.get('target') or '?'}")
+    if not c.hub and hub_repos(p):
+        print("  ! tạo trước khi có hub: chưa theo dõi repo con. Khai từng repo: flow.py repo-add <repo>")
     for ln in s["links"]:
         print(f"  link {ln['kind']}: {ln['url']}")
     print(f"  task {s['tasks']['done']}/{s['tasks']['total']}")
@@ -1317,7 +1383,7 @@ def cmd_status(a) -> None:
         print(f"  prompt:    {s['next']['prompt']}")
     if s["clock"]:
         print(f"  thời gian: {clock_text(s['clock'])}")
-    if c.status.get("branch") and not os.environ.get("FLOWKIT_CHANGE"):
+    if night_branch(c) and not os.environ.get("FLOWKIT_CHANGE"):
         same, diff = leftover_docs(c.project, c)
         if diff:
             print(f"  nhánh đêm: {len(diff)} file tài liệu mới hơn bản trên {c.status['branch']}: flow.py night sync {c.id}")
@@ -1338,6 +1404,10 @@ def cmd_gate(a) -> None:
         print("CHẶN: " + "; ".join(b))
         sys.exit(1)
     print(f"OK: được làm bước {cur} · mức rủi ro {c.risk}: {c.risk_def().get('review', '')}")
+    if c.hub and cur in ("build", "review"):
+        print(f"Hub: thay đổi chạm {', '.join(c.status['repos'])}. Xem toàn bộ diff: flow.py diff --change {c.dir.name}")
+        for x in hub_outside(c):
+            print(f"! repo CHƯA khai cũng có file đổi từ lúc tạo thay đổi: {x}. Thuộc thay đổi này thì: flow.py repo-add <repo>")
     if cur == "review":
         pol = review_policy(c)
         if pol:
@@ -1346,7 +1416,15 @@ def cmd_gate(a) -> None:
         if review_mode(p) == "shadow":
             print("review.mode = shadow: phát hiện của reviewer độc lập ghi vào shadow-review.md, KHÔNG sửa theo; "
                   "verdict dựa trên self-review và check.")
-    if cur == "pr" and pr_engine(p) == "ship":
+    if cur == "pr" and not c.hub and not night_branch(c):
+        # nhánh chỉ tách ở bước này: ghi lại để pr-sync tìm đúng PR
+        b = git(p.root, "branch", "--show-current")
+        if b and b != c.status.get("branch"):
+            c.status["branch"] = b
+            c.save()
+    if cur == "pr" and c.hub:
+        print("Hub: xem trước bằng flow.py pr-plan (chưa đẩy gì), rồi flow.py pr-push <mã> khi người dùng đồng ý.")
+    elif cur == "pr" and pr_engine(p) == "ship":
         print("pr.engine = ship: người dùng gõ /ship để mở PR (Claude không gọi được), /steward để theo dõi; "
               "sau đó flow.py pr-sync tự tìm PR theo nhánh.")
     if cur == "review" and practice_on(c, "ui-verify"):
@@ -1422,13 +1500,17 @@ def cmd_reject(a) -> None:
     print(f"Đã yêu cầu sửa {a.file}: {a.note}")
 
 
-def select_checks(p: "Project", only=None, fast: bool = False, quiet: bool = False) -> list[dict]:
+def select_checks(p: "Project", only=None, fast: bool = False, quiet: bool = False,
+                  c: "Change | None" = None) -> list[dict]:
     checks = list(p.config.get("stack", {}).get("checks", []))
     acc = acceptance_cfg(p)
     if acc.get("cmd") and not any(x["name"] == "acceptance" for x in checks):
         checks.append({"name": "acceptance", "cmd": acc["cmd"], "fast": acc.get("fast", True)})
     if only:
         checks = [x for x in checks if x["name"] in only]
+    elif c is not None and c.hub:  # bỏ check của repo con mà thay đổi không chạm; check không có cwd là check chung
+        other = set(hub_repos(p)) - set(c.status["repos"])
+        checks = [x for x in checks if not (Path(x.get("cwd") or ".").parts or ("",))[0] in other]
     if fast:
         f = [x for x in checks if x.get("fast")]
         if f:
@@ -1466,7 +1548,7 @@ def run_checks(c: "Change", checks: list[dict], out=sys.stdout) -> bool:
 def cmd_check(a) -> None:
     p = Project(find_root())
     c = p.get_change(a.change)
-    checks = select_checks(p, a.only, a.fast)
+    checks = select_checks(p, a.only, a.fast, c=c)
     if not checks:
         print("Config chưa khai báo check nào (stack.checks trong .flow/config.json).")
         return
@@ -1476,6 +1558,22 @@ def cmd_check(a) -> None:
 def cmd_pr(a) -> None:
     p = Project(find_root())
     c = p.get_change(a.change)
+    if c.status["stage"] not in ("pr", "merged"):
+        raise FlowError(f"{c.dir.name} đang ở bước {STAGE_LABEL[c.status['stage']]}. PR là bước cuối: xong build và review "
+                        f"rồi mới gắn. Bước tiếp: {c.next_step()['prompt']}")
+    if c.hub:
+        if not a.repo:
+            raise FlowError(f"Thay đổi có nhiều repo: thêm --repo <{'|'.join(c.status['repos'])}>")
+        st, _ = split_repo(c, f"{a.repo}=x", "=")
+        if not re.match(r"https?://", a.url):
+            raise FlowError("Link PR phải bắt đầu bằng https://")
+        st.update(url=a.url, planned=True)
+        st.setdefault("pr_state", "OPEN")
+        sum_prs(c)
+        c.event("pr_opened", url=a.url, repo=a.repo)
+        c.save()
+        print(f"Đã gắn PR {a.url} cho {a.repo}.")
+        return
     if c.status.get("pr") != a.url:
         c.event("pr_opened", url=a.url)
     c.status["pr"] = a.url
@@ -1485,12 +1583,18 @@ def cmd_pr(a) -> None:
           f"(flow.py pr-sync, hoặc flow.py merged).")
 
 
-def _finish_pr(c: "Change") -> None:
+def _finish_pr(c: "Change", human: bool = False) -> None:
     if c.status["stage"] == "pr":
+        if c.hub:  # mốc sắp bị xoá: giữ lại số liệu cho brief
+            c.status["facts_final"] = brief_facts(c)
         c.event("merged", commit=(c.status.get("commits") or {}).get("merge"))
-        probs = c.mark_done("pr")
+        # hub: người đánh dấu xong được cả khi không repo nào cần PR (code đã có sẵn trên nhánh đích)
+        probs = c.mark_done("pr", force=human and c.hub and not c.start_blockers("pr"))
         if probs:
             raise FlowError("; ".join(probs))
+        if c.hub:
+            drop_refs(c)
+            tidy_hint(c)
 
 
 def cmd_merged(a) -> None:
@@ -1499,16 +1603,74 @@ def cmd_merged(a) -> None:
     if c.status["stage"] != "merged":
         if c.status["stage"] != "pr":
             raise FlowError(f"Đang ở '{c.status['stage']}', chỉ đánh dấu merged khi đang ở bước Pull request.")
+        if c.hub:
+            if a.commit and not a.repo:
+                raise FlowError("--commit ở hub cần kèm --repo.")
+            sts = [split_repo(c, f"{a.repo}=x", "=")[0]] if a.repo else [st for _, _, st in hub_targets(c) if st.get("planned")]
+            for st in sts:
+                st.update(pr_state="MERGED", **({"merge": a.commit} if a.commit else {}))
+            sum_prs(c)
+            c.save()
+            if sts and c.status["pr_state"] != "MERGED":
+                left = [n for n, _, st in hub_targets(c) if st.get("planned") and st.get("pr_state") != "MERGED"]
+                print(f"{c.dir.name}: còn chờ {', '.join(left)}.")
+                return
         c.status["pr_state"] = "MERGED"
         c.status["merged_by"] = a.by or p.user()
-        if a.commit:
+        if a.commit and not c.hub:
             c.status.setdefault("commits", {})["merge"] = git(p.root, "rev-parse", a.commit) or a.commit
-        _finish_pr(c)
+        _finish_pr(c, human=True)
     print(f"{c.dir.name} đã merged.")
 
 
 PASS_STATES = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 PENDING_STATES = {"", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTED"}
+
+
+def rollup(data: dict) -> list[dict]:
+    checks = []
+    for e in data.get("statusCheckRollup") or []:
+        name = e.get("name") or e.get("context") or "?"
+        st = (e.get("conclusion") or e.get("state") or e.get("status") or "").upper()
+        # job bị bỏ qua cũng tính là qua (theo cách GitHub đếm)
+        checks.append({"name": name, "status": "pass" if st in PASS_STATES else
+                       "pending" if st in PENDING_STATES else "fail", "raw": st})
+    return checks
+
+
+def sync_hub(c: "Change") -> None:
+    if c.status["stage"] != "pr":
+        print(f"{c.dir.name}: đang ở bước {STAGE_LABEL[c.status['stage']]}, chưa có gì để đồng bộ.")
+        return
+    for name, root, st in hub_targets(c):
+        if st.get("planned") and not st.get("url") and st.get("pr_state") != "MERGED":
+            print(f"{c.dir.name} · {name}: chưa có PR. Chạy lại flow.py pr-plan")
+        if not st.get("url") or st.get("pr_state") == "MERGED":
+            continue
+        try:
+            data = json.loads(ghx(root, "pr", "view", st["url"], "--json",
+                                  "state,statusCheckRollup,headRefOid,mergeCommit,baseRefName") or "{}")
+        except (FlowError, ValueError) as e:
+            print(f"{c.dir.name}: {e}")
+            continue
+        st.update(pr_state=(data.get("state") or "").upper(), pr_checks=rollup(data))
+        if data.get("baseRefName"):
+            st["target"] = data["baseRefName"]
+        if (data.get("mergeCommit") or {}).get("oid"):
+            st["merge"] = data["mergeCommit"]["oid"]
+        if data.get("headRefOid") and st.get("commit") and data["headRefOid"] != st["commit"]:
+            print(f"  ! {name}: nhánh PR có commit không phải do flowkit đẩy")
+        if st["pr_state"] == "MERGED" and (late := late_edits(c, name, root, st)):
+            print(f"  ! {name}{late}")
+        bad = [x["name"] for x in st["pr_checks"] if x["status"] == "fail"]
+        print(f"{c.dir.name} · {name}: PR {st['pr_state']}, CI: " + (f"fail {', '.join(bad)}" if bad else
+              f"{sum(x['status'] == 'pass' for x in st['pr_checks'])}/{len(st['pr_checks'])} pass"))
+    sum_prs(c)
+    c.status["pr_synced"] = now()
+    c.save()
+    if c.status["pr_state"] == "MERGED":
+        _finish_pr(c)
+        print(f"  → {c.dir.name} đã merged.")
 
 
 def cmd_pr_sync(a) -> None:
@@ -1521,6 +1683,14 @@ def cmd_pr_sync(a) -> None:
     if not shutil.which("gh"):
         raise FlowError("Chưa cài gh (GitHub CLI). Khi PR đã merge, chạy: flow.py merged --change <id>")
     for c in targets:
+        if c.hub:
+            try:
+                sync_hub(c)
+            except FlowError as e:
+                if a.change:
+                    raise
+                print(f"{c.dir.name}: {e}")
+            continue
         url = c.status.get("pr")
         ref = url or c.status.get("branch")
         if not ref:
@@ -1542,13 +1712,7 @@ def cmd_pr_sync(a) -> None:
             cm["head"] = data["headRefOid"]
         if (data.get("mergeCommit") or {}).get("oid"):
             cm["merge"] = data["mergeCommit"]["oid"]
-        checks = []
-        for e in data.get("statusCheckRollup") or []:
-            name = e.get("name") or e.get("context") or "?"
-            st = (e.get("conclusion") or e.get("state") or e.get("status") or "").upper()
-            # job bị bỏ qua cũng tính là qua (theo cách GitHub đếm)
-            checks.append({"name": name, "status": "pass" if st in PASS_STATES else
-                           "pending" if st in PENDING_STATES else "fail", "raw": st})
+        checks = rollup(data)
         c.status["pr_state"] = (data.get("state") or "").upper()
         c.status["pr_checks"] = checks
         c.status["pr_synced"] = now()
@@ -1750,6 +1914,10 @@ def cmd_set(a) -> None:
 
 # ---------------------------------------------------------------- gợi ý cấu hình (in ra để người dùng tự dán)
 
+# Lệnh đẩy code của mọi repo con ở hub. Tên lệnh riêng để rule khớp chắc; pr-plan chỉ xem nên không hỏi.
+PR_PUSH_RULE = "Bash(*flow.py pr-push*)"
+
+
 def suggested_permissions(p: "Project") -> dict:
     deny = [
         # bí mật
@@ -1770,7 +1938,7 @@ def suggested_permissions(p: "Project") -> dict:
         "Edit(./.claude/settings.json)", "Edit(./.claude/settings.local.json)", "Edit(./.claude/hooks/**)",
     ]
     # Đăng ra ngoài máy (artifact): hỏi người từng lần. Không dùng deny vì deny chặn cả /flowkit:share.
-    ask = ["Bash(git push *)", *PUBLISH_TOOLS, *PUBLISH_GLOBS]
+    ask = ["Bash(git push *)", PR_PUSH_RULE, *PUBLISH_TOOLS, *PUBLISH_GLOBS]
     return {"permissions": {"deny": deny, "ask": ask}}
 
 
@@ -1897,7 +2065,7 @@ def cmd_stop_check(a) -> None:
     if not t["total"] or t["done"] < t["total"]:
         return  # còn task: Claude có thể đang dừng để hỏi, không ép
     log = open(os.devnull, "w")
-    failed = run_checks(c, select_checks(p, fast=True, quiet=True), out=log)
+    failed = run_checks(c, select_checks(p, fast=True, quiet=True, c=c), out=log)
     reasons = [f"check fail: {x['name']}\n{x.get('tail', '')[-1500:]}" for x in c.status.get("checks", [])
                if x["status"] != "pass"] if failed else []
     reasons += acceptance_drift(c)
@@ -1923,6 +2091,643 @@ def cmd_stop_check(a) -> None:
         print("- " + r, file=sys.stderr)
     print("Sửa cho xanh rồi chạy lại flow.py check và flow.py done build.", file=sys.stderr)
     sys.exit(2)
+
+
+# ---------------------------------------------------------------- hub: một thay đổi, nhiều repo con
+# Hub là thư mục chứa .flow/ và nhiều git repo con (tên khai trong config "repos"). Lúc tạo thay đổi, flow.py chụp hiện
+# trạng từng repo con (kể cả file chưa commit) làm mốc. Phần của thay đổi luôn là chênh lệch giữa hai ảnh chụp, nên việc
+# dở có sẵn không lẫn vào review hay PR. Mọi thao tác dùng index tạm: không đụng file, index hay nhánh của repo con.
+
+SHA = re.compile(r"[0-9a-f]{40,64}")
+SNAP_REF = re.compile(r"refs/flowkit/[0-9a-f]{8}-\w+")
+OWN_DIRS = (".flow/", ".flowkit/")
+BIG_FILE = 50 * 1024 * 1024
+LINKS_BLOCK = re.compile(r"\n*<!-- flowkit:links -->.*?<!-- /flowkit:links -->", re.S)
+FLOWKIT_ID = {"GIT_AUTHOR_NAME": "flowkit", "GIT_AUTHOR_EMAIL": "flowkit@localhost",
+              "GIT_COMMITTER_NAME": "flowkit", "GIT_COMMITTER_EMAIL": "flowkit@localhost"}
+
+
+def gitb(root: Path, *args: str, timeout: int = 120, env: dict | None = None, inp: bytes | None = None) -> bytes:
+    """Như git() nhưng lỗi hay quá giờ thì báo, không trả rỗng: ở hub, rỗng nghĩa là 'repo này không đổi gì'."""
+    try:
+        r = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=root, capture_output=True, timeout=timeout,
+                           input=inp, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(env or {})})
+    except subprocess.TimeoutExpired:
+        raise FlowError(f"{root.name}: git {args[0]} chạy quá {timeout} giây")
+    except OSError as e:
+        raise FlowError(f"{root.name}: không chạy được git: {e}")
+    if r.returncode != 0:
+        raise FlowError(f"{root.name}: git {args[0]} lỗi: {r.stderr.decode('utf-8', 'replace').strip()[-600:]}")
+    return r.stdout
+
+
+def gitx(root: Path, *args: str, **kw) -> str:
+    return gitb(root, *args, **kw).decode("utf-8", "replace").strip()
+
+
+def hub_repos(p: "Project") -> dict[str, Path]:
+    """{tên: thư mục} các git repo con hợp lệ khai trong config. Rỗng: dự án một repo, `repos` chỉ là nhãn.
+    So với listdir để tên phải là con trực tiếp và đúng cả chữ hoa/thường (macOS coi API và api là một)."""
+    if getattr(p, "_hub", None) is None:
+        have = set(os.listdir(p.root))
+        p._hub = {n: p.root / n for n in p.config.get("repos") or []
+                  if n in have and not (p.root / n).is_symlink() and (p.root / n / ".git").exists()}
+    return p._hub
+
+
+def path_hit(c: "Change", f: str, pats: list[str]) -> bool:
+    """Khớp mẫu đường dẫn. Ở hub thử cả khi bỏ tiền tố repo, để mẫu 'app/Billing/**' vẫn khớp 'api/app/Billing/x'."""
+    names = [f] + ([f.split("/", 1)[1]] if c.hub and "/" in f else [])
+    return any(fnmatch.fnmatch(n, x) or (x.startswith("**/") and fnmatch.fnmatch(n, x[3:])) for n in names for x in pats)
+
+
+def repo_busy(root: Path) -> str | None:
+    gd = Path(gitx(root, "rev-parse", "--absolute-git-dir"))
+    for f, what in (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
+                    ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")):
+        if (gd / f).exists():
+            return f"đang {what} dở"
+    return "còn file xung đột chưa xử lý (git status)" if gitx(root, "ls-files", "-u") else None
+
+
+def snapshot(root: Path) -> str:
+    """Cây git của cả thư mục làm việc (kể cả file chưa track, trừ file bị gitignore)."""
+    idx = Path(gitx(root, "rev-parse", "--absolute-git-dir")) / "index"
+    with tempfile.TemporaryDirectory() as d:
+        env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
+        if idx.is_file():
+            shutil.copy2(idx, env["GIT_INDEX_FILE"])
+        gitb(root, "add", "-A", timeout=600, env=env)
+        return gitx(root, "write-tree", env=env)
+
+
+def keep_tree(root: Path, ref: str, tree: str, parent: str) -> str:
+    """Bọc một cây thành commit dưới ref ẩn, để git gc không dọn mất."""
+    sha = gitx(root, "commit-tree", tree, "-p", parent, "-m", "flowkit snapshot", env=FLOWKIT_ID)
+    gitb(root, "update-ref", ref, sha)
+    return sha
+
+
+def tree_of(root: Path, sha: str) -> str:
+    if not SHA.fullmatch(sha or ""):
+        raise FlowError(f"{root.name}: mốc trong status.json không hợp lệ")
+    return gitx(root, "rev-parse", "--verify", f"{sha}^{{tree}}")
+
+
+def live_tree(c: "Change", name: str, root: Path) -> str:
+    """snapshot() có nhớ trong một lần chạy: board và cổng hỏi nhiều lần."""
+    cache = c.project.__dict__.setdefault("_trees", {})
+    if name not in cache:
+        cache[name] = snapshot(root)
+    return cache[name]
+
+
+def take_baseline(p: "Project", cid: str, root: Path) -> dict:
+    head = git(root, "rev-parse", "--verify", "HEAD")
+    if not head:
+        raise FlowError(f"{root.name}: chưa có commit nào")
+    busy = repo_busy(root)
+    if busy:
+        raise FlowError(f"{root.name}: {busy}, xử lý xong rồi làm lại")
+    for f in gitb(root, "ls-files", "-o", "--exclude-standard", "-z").split(b"\0"):
+        x = root / os.fsdecode(f)
+        if f and x.is_file() and x.stat().st_size > BIG_FILE:
+            print(f"! {root.name}/{os.fsdecode(f)} nặng {x.stat().st_size // 1024 // 1024} MB và chưa bị gitignore: "
+                  "ảnh chụp sẽ chép nó vào .git", file=sys.stderr)
+    # tên ref có mã của hub: hai hub dùng chung một repo con không đè mốc của nhau
+    ref = f"refs/flowkit/{hashlib.sha256(str(p.root).encode()).hexdigest()[:8]}-{cid}"
+    return {"ref": ref, "base": keep_tree(root, f"{ref}/base", snapshot(root), head), "head": head,
+            "target": git(root, "branch", "--show-current") or None}
+
+
+def check_state(name: str, st: dict) -> None:
+    """status.json có thể bị sửa tay: giá trị đưa vào lệnh git phải đúng dạng, không được thành cờ hay ref lạ."""
+    ok = all(SHA.fullmatch(st[k]) for k in ("base", "head", "sent", "sent_head", "commit", "reviewed") if st.get(k)) \
+        and SNAP_REF.fullmatch(st.get("ref") or "") and re.match(r"https?://", st.get("url") or "https://")
+    if not ok:
+        raise FlowError(f"{name}: trạng thái trong status.json không hợp lệ")
+
+
+def hub_targets(c: "Change", declared: bool = True) -> list[tuple[str, Path, dict]]:
+    """Các repo của thay đổi: (tên, thư mục, trạng thái). declared=False: các repo của hub CHƯA khai."""
+    repos, out = hub_repos(c.project), []
+    for name, st in c.status.get("repo_state", {}).items():
+        if (name in c.status.get("repos", [])) != declared:
+            continue
+        if name not in repos:
+            if declared:
+                raise FlowError(f"repo con {name} không còn trong hub (hoặc đã bị bỏ khỏi repos trong .flow/config.json)")
+            continue
+        check_state(name, st)
+        out.append((name, repos[name], st))
+    return out
+
+
+def hub_ranges(c: "Change", live: bool = False) -> list[tuple[str, Path, str, str]]:
+    """(tên, thư mục, cây mốc, cây hiện tại) của từng repo đã khai. Đã đẩy PR thì dừng ở bản đã đẩy: việc làm sau đó
+    trong cùng thư mục là của thay đổi khác. live=True: tính cả phần chưa đẩy (bản sửa khi CI đỏ)."""
+    return [(n, r, tree_of(r, st["base"]), tree_of(r, st["sent"]) if st.get("sent") and not live else live_tree(c, n, r))
+            for n, r, st in hub_targets(c)]
+
+
+def tree_files(root: Path, a: str, b: str) -> list[str]:
+    raw = gitb(root, "diff-tree", "-r", "--no-renames", "--name-only", "-z", a, b)
+    return [f for f in raw.decode("utf-8", "replace").split("\0") if f]
+
+
+def added_lines(diff: str):
+    """(file, số dòng, chữ) của mọi dòng thêm trong diff -U0."""
+    f, n = None, 0
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            f = line[6:].rstrip("\t") if line.startswith("+++ b/") else None
+        elif line.startswith("@@"):
+            m = re.search(r"\+(\d+)", line)
+            n = int(m.group(1)) if m else 0
+        elif line.startswith("+") and f:
+            yield f, n, line
+            n += 1
+
+
+def hub_outside(c: "Change") -> list[str]:
+    """Repo của hub chưa khai trong thay đổi mà có file đổi từ lúc tạo thay đổi."""
+    out = []
+    for name, root, st in hub_targets(c, declared=False):
+        fs = [f for f in tree_files(root, tree_of(root, st["base"]), live_tree(c, name, root)) if not f.startswith(OWN_DIRS)]
+        if fs:
+            out.append(f"{name} ({len(fs)} file, vd {fs[0]})")
+    return out
+
+
+def merge_trees(root: Path, base: str, ours: str, theirs: str, take: list[str]) -> tuple[str | None, list[tuple[str, str]]]:
+    """Ghép chênh lệch base→theirs lên ours, trong index tạm. Trả (cây, []) hoặc (None, [(file, lý do)]).
+    File trong `take` lấy nguyên bản của theirs. Không dùng git merge-tree --write-tree vì cần git 2.38."""
+    with tempfile.TemporaryDirectory() as d:
+        env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
+        gitb(root, "read-tree", "-i", "-m", "--aggressive", base, ours, theirs, env=env)
+        todo: dict[bytes, dict[int, tuple[bytes, bytes]]] = {}
+        for e in gitb(root, "ls-files", "-u", "-z", env=env).split(b"\0"):
+            if e:
+                meta, path = e.split(b"\t", 1)
+                mode, sha, stage = meta.split()
+                todo.setdefault(path, {})[int(stage)] = (mode, sha)
+        # file muốn lấy nguyên mà git đã tự ghép được thì cũng thay bằng bản của theirs
+        for t in take:
+            got = gitb(root, "ls-tree", "-z", theirs, "--", t).rstrip(b"\0")
+            if got and os.fsencode(t) not in todo:
+                meta, path = got.split(b"\t", 1)
+                mode, kind, sha = meta.split()
+                if path != os.fsencode(t) or kind != b"blob":
+                    raise FlowError(f"{root.name}: --take cần đường dẫn đúng của một file: {t}")
+                todo[path] = {3: (mode, sha)}
+        info, bad = b"", []
+        for path, s in todo.items():
+            name = path.decode("utf-8", "replace")
+            pick = None
+            if name in take:
+                pick = s.get(3)
+            elif set(s) == {1, 2, 3} and all(m.startswith(b"100") for m, _ in s.values()):
+                files = []
+                for i in (2, 1, 3):
+                    f = Path(d) / f"blob{i}"
+                    f.write_bytes(gitb(root, "cat-file", "blob", s[i][1].decode()))
+                    files.append(str(f))
+                r = subprocess.run(["git", "merge-file", "-p", *files], cwd=root, capture_output=True, timeout=120)
+                if r.returncode == 0:
+                    sha = gitb(root, "hash-object", "-w", "--stdin", inp=r.stdout).strip()
+                    pick = (s[3][0] if s[3][0] != s[1][0] else s[2][0], sha)
+                else:
+                    bad.append((name, "file nhị phân, hai bên cùng sửa" if r.returncode >= 128 else
+                                "sửa trùng hoặc sát dòng với việc dở có sẵn, hoặc với code mới trên nhánh đích"))
+                    continue
+            else:
+                bad.append((name, "file chưa có trên nhánh đích (việc dở có sẵn từ trước) mà thay đổi sửa tiếp" if 2 not in s else
+                            "thay đổi xoá file, nhưng nhánh đích có bản khác" if 3 not in s else
+                            "hai bên cùng thêm file này với nội dung khác nhau" if 1 not in s else
+                            "hai bên đổi loại file khác nhau"))
+                continue
+            info += b"0 " + b"0" * 40 + b"\t" + path + b"\0"
+            if pick:
+                info += pick[0] + b" " + pick[1] + b" 0\t" + path + b"\0"
+        if bad:
+            return None, bad
+        if info:
+            gitb(root, "update-index", "-z", "--index-info", env=env, inp=info)
+        return gitx(root, "write-tree", env=env), []
+
+
+def remote_heads(root: Path, remote: str, *branches: str) -> dict[str, str]:
+    refs = {f"refs/heads/{b}": b for b in branches}
+    out = {}
+    for line in gitx(root, "ls-remote", "--heads", remote, *refs).splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref in refs:
+            out[refs[ref]] = sha
+    return out
+
+
+def check_branch(root: Path, name: str) -> str:
+    if name.startswith(("-", "+")) or ":" in name or not git(root, "check-ref-format", "--branch", name):
+        raise FlowError(f"{root.name}: tên nhánh không hợp lệ: {name}")
+    return name
+
+
+def pr_body_file(c: "Change") -> Path:
+    """pr.md: mô tả PR dùng chung cho mọi repo. Chưa có thì ghép từ spec/intent; người dùng và Claude sửa được."""
+    f = c.dir / "pr.md"
+    if not f.exists():
+        src = c.doc("spec.md") or c.doc("intent.md")
+        parts = [m.group(0).strip() for t in ("Vấn đề", "Kết quả", "Tiêu chí nghiệm thu")
+                 if (m := re.search(rf"^##\s+{t}[^\n]*\n.*?(?=^##\s|\Z)", src, re.M | re.S))]
+        f.write_text("\n\n".join(parts or [c.status["title"]]) + "\n", encoding="utf-8")
+    return f
+
+
+def pick_remote(root: Path) -> str | None:
+    remotes = gitx(root, "remote").splitlines()
+    return "origin" if "origin" in remotes else remotes[0] if remotes else None
+
+
+def late_edits(c: "Change", name: str, root: Path, st: dict) -> str:
+    """PR đã merge mà thư mục còn khác bản đã đẩy: nói ra, không lặng lẽ bỏ."""
+    fs = tree_files(root, tree_of(root, st["sent"]), live_tree(c, name, root)) if st.get("sent") else []
+    return f". {len(fs)} file khác bản đã đẩy, KHÔNG nằm trong PR nào (vd {fs[0]}); cần đưa lên thì tạo thay đổi mới" if fs else ""
+
+
+def file_stat(root: Path, a: str, b: str) -> dict[str, str]:
+    raw = gitb(root, "diff-tree", "-r", "--no-renames", "--name-status", "-z", a, b).decode("utf-8", "replace").split("\0")
+    return dict(zip(raw[1::2], raw[::2]))
+
+
+def nested_repos(root: Path, a: str, b: str) -> list[str]:
+    """Git repo lồng bên trong mới xuất hiện: git chỉ lưu một con trỏ, không lưu file. Submodule khai đàng hoàng thì được."""
+    known = git(root, "config", "--blob", f"{b}:.gitmodules", "--get-regexp", r"\.path$")
+    paths = {l.split(" ", 1)[1] for l in known.splitlines() if " " in l}
+    raw = gitb(root, "diff-tree", "-r", "--no-renames", "-z", a, b).decode("utf-8", "replace").split("\0")
+    return [f for meta, f in zip(raw[::2], raw[1::2]) if meta.split()[1] == "160000" and f not in paths]
+
+
+def pr_prepare(c: "Change") -> dict:
+    """Dựng sẵn cây sẽ commit cho MỌI repo rồi mới cho đẩy: một repo không ổn thì chưa repo nào bị đẩy."""
+    items, blocks, notes = [], [], []
+    targets = hub_targets(c)
+    urls = [git(r, "remote", "get-url", pick_remote(r) or "origin") for _, r, _ in targets]
+    crit = [] if c.risk == "critical" else risk_cfg(c.project).get("critical_paths") or []
+    for (name, root, st), url in zip(targets, urls):
+        try:
+            branch = f"{c.status.get('kind') or 'feat'}/{c.dir.name}"
+            if url and urls.count(url) > 1:  # hai thư mục cùng một repo trên remote: mỗi thư mục một nhánh
+                branch += f"-{name}"
+            branch = check_branch(root, st.get("branch") or branch)
+            if st.get("pr_state") == "MERGED":
+                notes.append(f"{name}: PR đã merge, bỏ qua" + late_edits(c, name, root, st))
+                continue
+            if st.get("url") and not st.get("commit"):
+                notes.append(f"{name}: PR gắn tay, flowkit không đẩy thêm vào đó")
+                continue
+            if st.get("pr_state") == "CLOSED":
+                raise FlowError(f"{name}: PR đã bị đóng mà chưa merge. Mở lại trên GitHub rồi chạy flow.py pr-sync")
+            base, live = tree_of(root, st["base"]), live_tree(c, name, root)
+            if base == live and not st.get("commit") and not st.get("pending"):
+                notes.append(f"{name}: không có thay đổi, bỏ qua")
+                st.pop("planned", None)
+                continue
+            if st.get("url") and live == tree_of(root, st["sent"]):
+                notes.append(f"{name}: PR đã có đủ, không có gì mới")
+                continue
+            if repo_busy(root):
+                raise FlowError(f"{name}: {repo_busy(root)}")
+            if not st.get("target"):
+                raise FlowError(f"{name}: lúc bắt đầu không đứng trên nhánh nào. Chỉ nhánh đích: --base {name}=<nhánh>")
+            target = check_branch(root, st["target"])
+            remote = pick_remote(root)
+            if not remote:
+                raise FlowError(f"{name}: chưa có remote")
+            heads = remote_heads(root, remote, branch, target)
+            pend = st.get("pending")
+            if pend and heads.get(branch) == pend["commit"]:  # lần trước đẩy xong nhưng chưa kịp ghi lại
+                st.update(st.pop("pending"), branch=branch)
+                c.save()
+            warn, also, cur_head = [], None, gitx(root, "rev-parse", "HEAD")
+            if target in heads:
+                gitb(root, "fetch", "--no-tags", remote, f"+refs/heads/{target}:refs/remotes/{remote}/{target}", timeout=600)
+            tip = f"refs/remotes/{remote}/{target}"
+            if branch in heads:
+                since, parent = tree_of(root, st["sent"]) if st.get("commit") else base, heads[branch]
+                if parent != st.get("commit"):
+                    gitb(root, "fetch", "--no-tags", remote, f"refs/heads/{branch}", timeout=600)
+                    # người khác thêm commit lên trên (vd nút Update branch) thì nối tiếp; nhánh lạ hay bị viết lại thì dừng
+                    if not st.get("commit") or git(root, "merge-base", st["commit"], parent) != st["commit"]:
+                        raise FlowError(f"{name}: nhánh {branch} trên remote có lịch sử không phải do flowkit đẩy. "
+                                        "Không ghi đè; xem lại nhánh đó")
+                    warn.append("nhánh PR có commit của người khác: commit mới nối tiếp lên trên, không ghi đè")
+            elif st.get("commit"):
+                raise FlowError(f"{name}: nhánh {branch} không còn trên remote. Chạy flow.py pr-sync để đọc lại trạng thái PR")
+            elif target not in heads:
+                raise FlowError(f"{name}: nhánh đích {target} chưa có trên remote. Đẩy nhánh đó trước, hoặc chọn nhánh khác: "
+                                f"--base {name}=<nhánh>")
+            else:
+                since, parent = base, gitx(root, "rev-parse", "--verify", f"{tip}^{{commit}}")
+            onto = tree_of(root, parent)
+            if st.get("commit") and cur_head != st.get("sent_head") and target in heads:
+                # đã pull hay commit thêm từ lần đẩy trước: ghép nhánh đích vào PR (merge commit), để code người khác vừa kéo về
+                # không bị tính là phần của thay đổi
+                new_target = gitx(root, "rev-parse", "--verify", f"{tip}^{{commit}}")
+                fork = gitx(root, "merge-base", parent, new_target)
+                if fork != new_target:
+                    onto, bad = merge_trees(root, tree_of(root, fork), onto, tree_of(root, new_target), [])
+                    if bad:
+                        blocks += [f"{name}/{f}: nhánh PR xung đột với {target} mới" for f, _ in bad]
+                        continue
+                    also = new_target
+            mine = set(tree_files(root, since, live))
+            tree, bad = merge_trees(root, since, onto, live, [f for f in st.get("take") or [] if f in mine])
+            if bad:
+                blocks += [f"{name}/{f}: {why}" for f, why in bad]
+                continue
+            files = tree_files(root, onto, tree)
+            nested = nested_repos(root, onto, tree)
+            if nested:
+                blocks += [f"{name}/{f}: là git repo nằm lồng bên trong, file của nó sẽ không vào PR. Thêm vào .gitignore, hoặc bỏ .git của nó"
+                           for f in nested]
+                continue
+            if not files and (st.get("url") or not st.get("commit")):
+                notes.append(f"{name}: " + ("PR đã có đủ, không có gì mới" if st.get("url") else f"nội dung đã có sẵn trên {target}"))
+                if not st.get("url"):
+                    st.pop("planned", None)
+                    st.pop("pending", None)
+                continue
+            cur = git(root, "branch", "--show-current")
+            if cur != (st.get("start") or st["target"]) and not st.get("commit"):
+                warn.append(f"đang đứng ở nhánh {cur or '(rời)'}, lúc bắt đầu là {st.get('start') or st['target']}: "
+                            "khác biệt giữa hai nhánh có thể lẫn vào danh sách file")
+            seen = st.get("sent_head") or st["head"]
+            if cur_head != seen:
+                new = git(root, "log", "--oneline", "--no-decorate", "-n", "10", f"{seen}..HEAD", "--not", tip).splitlines()
+                if new:
+                    warn.append("có commit mới từ lúc bắt đầu, nội dung của chúng cũng nằm trong PR: " + "; ".join(new))
+            if not st.get("commit"):
+                old = git(root, "rev-list", "--count", f"{parent}..{st['head']}")
+                if old not in ("", "0"):
+                    warn.append(f"{old} commit cũ của nhánh đang đứng chưa có trên {remote}/{target}: KHÔNG nằm trong PR")
+            if st.get("reviewed") and st["reviewed"] != live:
+                later = tree_files(root, st["reviewed"], live)
+                warn.append(f"{len(later)} file đổi SAU khi review xong: {', '.join(later[:5])}")
+            hot = [f for f in files if path_hit(c, f"{name}/{f}", crit)]
+            if hot:
+                warn.append(f"chạm vùng critical mà thay đổi đang ở mức {c.risk}: {', '.join(hot[:5])}. Người phải đọc kỹ phần này")
+            if st.get("take"):
+                warn.append(f"lấy nguyên file, gồm cả việc dở có sẵn trong đó: {', '.join(st['take'])}")
+            hooks = Path(gitx(root, "rev-parse", "--git-path", "hooks"))
+            if (root / hooks / "pre-commit").exists():
+                warn.append("hook pre-commit của repo không chạy cho commit này")
+            items.append({"repo": name, "remote": remote, "branch": branch, "target": target, "parent": parent, "tree": tree,
+                          "also": also, "head": cur_head, "stat": file_stat(root, onto, tree),
+                          "live": live, "files": files, "warn": warn, "update": bool(st.get("commit"))})
+        except FlowError as e:
+            blocks.append(str(e))
+    body = pr_body_file(c).read_text(encoding="utf-8")
+    core = [[i[k] for k in ("repo", "remote", "branch", "target", "parent", "also", "tree")] for i in items]
+    code = hashlib.sha256(json.dumps([core, body]).encode()).hexdigest()[:10]
+    return {"items": items, "blocks": blocks, "notes": notes, "code": code}
+
+
+def need_hub_pr(c: "Change") -> None:
+    if not c.hub:
+        raise FlowError("Lệnh này dùng cho hub nhiều repo. Dự án một repo: làm theo /flowkit:pr.")
+    if c.status["stage"] != "pr":
+        raise FlowError(f"{c.dir.name} đang ở bước {STAGE_LABEL[c.status['stage']]}. PR là bước cuối: xong build và review "
+                        f"rồi mới tạo. Bước tiếp: {c.next_step()['prompt']}")
+    b = c.start_blockers("pr")
+    if b:
+        raise FlowError("; ".join(b))
+
+
+def split_repo(c: "Change", text: str, sep: str) -> tuple[dict, str]:
+    name, _, rest = text.partition(sep)
+    st = c.status.get("repo_state", {}).get(name)
+    if not rest or st is None or name not in c.status.get("repos", []):
+        raise FlowError(f"Cần dạng <repo>{sep}...; repo của thay đổi: {', '.join(c.status.get('repos', []))}")
+    return st, rest
+
+
+FILE_MARK = {"A": "thêm", "M": "sửa ", "D": "XOÁ "}
+
+
+def cmd_pr_plan(a) -> None:
+    """Xem trước việc tạo PR cho mọi repo con: chưa commit, chưa đẩy gì."""
+    p = Project(find_root())
+    c = p.get_change(a.change)
+    need_hub_pr(c)
+    for x in a.base or []:
+        st, target = split_repo(c, x, "=")
+        if st.get("commit"):
+            raise FlowError(f"{x.split('=')[0]}: PR đã đẩy, đổi nhánh đích trên GitHub rồi chạy pr-sync")
+        st.setdefault("start", st.get("target"))
+        st["target"] = check_branch(p.root / x.split("=")[0], target)
+    if a.no_take:
+        for st in c.status["repo_state"].values():
+            st.pop("take", None)
+    for x in a.take or []:
+        st, f = split_repo(c, x, "/")
+        name = x.split("/")[0]
+        root = dict((n, r) for n, r, _ in hub_targets(c))[name]
+        if f not in tree_files(root, tree_of(root, st["base"]), live_tree(c, name, root)):
+            raise FlowError(f"--take {x}: không phải file mà thay đổi này đã sửa (ghi đường dẫn đầy đủ của từng file)")
+        st["take"] = sorted({*(st.get("take") or []), f})
+    c.save()
+    plan = pr_prepare(c)
+    sum_prs(c)
+    c.save()
+    for i in plan["items"]:
+        what = "thêm commit vào PR đang mở" if i["update"] and i["files"] else "mở PR cho nhánh đã đẩy" if i["update"] else "PR mới"
+        print(f"{i['repo']}: {what} · {i['branch']} → {i['target']} · {len(i['files'])} file")
+        for f in i["files"][:40]:
+            print(f"    {FILE_MARK.get(i['stat'].get(f), 'đổi loại')}  {f}")
+        if len(i["files"]) > 40:
+            print(f"    ... và {len(i['files']) - 40} file nữa")
+        for w in i["warn"]:
+            print(f"  ! {w}")
+    for n in plan["notes"]:
+        print(n)
+    if plan["blocks"]:
+        print("\nCHẶN, chưa repo nào bị đẩy:")
+        for b in plan["blocks"]:
+            print(f"  - {b}")
+        print("File không tách được: commit và đẩy việc dở của file đó lên nhánh đích trước, hoặc lấy nguyên cả file vào PR bằng "
+              "--take <repo>/<file> (gồm cả việc dở trong file).")
+        sys.exit(1)
+    if not plan["items"] and not links_missing(c):
+        print("Không có gì để đẩy.")
+        return
+    print(f"\nMô tả PR (dùng chung, sửa được): {pr_body_file(c)}")
+    print(f"Người dùng đồng ý thì chạy: flow.py pr-push {plan['code']} --change {c.dir.name}")
+
+
+def ghx(root: Path, *args: str, inp: str | None = None) -> str:
+    try:
+        r = subprocess.run(["gh", *args], cwd=root, capture_output=True, text=True, input=inp, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise FlowError(f"{root.name}: gh {' '.join(args[:2])}: {e}")
+    if r.returncode != 0:
+        raise FlowError(f"{root.name}: gh {' '.join(args[:2])} lỗi: {r.stderr.strip()[-400:]}")
+    return r.stdout.strip()
+
+
+def links_missing(c: "Change") -> bool:
+    urls = sorted(st["url"] for _, _, st in hub_targets(c) if st.get("url"))
+    return len(urls) > 1 and any(st.get("url") and st.get("linked") != urls for _, _, st in hub_targets(c))
+
+
+def link_prs(c: "Change") -> list[str]:
+    """Ghi link các PR anh em vào mô tả từng PR. Chỉ thay đoạn của flowkit, giữ phần người khác đã sửa trên GitHub."""
+    have = [(n, r, st) for n, r, st in hub_targets(c) if st.get("url")]
+    urls, errs = sorted(st["url"] for _, _, st in have), []
+    if len(urls) < 2:
+        return []
+    for name, root, st in have:
+        if st.get("linked") == urls:
+            continue
+        try:
+            body = json.loads(ghx(root, "pr", "view", st["url"], "--json", "body")).get("body") or ""
+            lines = "\n".join(f"- {n}: {s['url']}" for n, _, s in have if n != name)
+            block = f"\n\n<!-- flowkit:links -->\nPR cùng thay đổi:\n{lines}\n<!-- /flowkit:links -->"
+            ghx(root, "pr", "edit", st["url"], "--body-file", "-", inp=LINKS_BLOCK.sub("", body).rstrip() + block + "\n")
+            st["linked"] = urls
+        except (FlowError, ValueError) as e:
+            errs.append(f"chưa ghi được link chéo: {e}")
+    return errs
+
+
+def cmd_pr_push(a) -> None:
+    """Commit, đẩy nhánh và mở PR cho mọi repo con, đúng theo bản đã xem ở pr-plan."""
+    p = Project(find_root())
+    c = p.get_change(a.change)
+    if os.environ.get("FLOWKIT_RUN_DIR") or os.environ.get("FLOWKIT_CHANGE"):
+        raise FlowError("Lượt chạy đêm không được đẩy code hay mở PR.")
+    need_hub_pr(c)
+    if not shutil.which("gh"):
+        raise FlowError("Chưa cài gh (GitHub CLI), chưa đẩy gì.")
+    plan = pr_prepare(c)
+    if plan["blocks"]:
+        raise FlowError("Chưa đẩy gì: " + "; ".join(plan["blocks"]))
+    if plan["code"] != a.code:
+        raise FlowError("Code, mô tả hoặc nhánh đích đã đổi so với bản đã xem. Chưa đẩy gì; chạy lại flow.py pr-plan.")
+    title, body = c.status["title"], pr_body_file(c).read_text(encoding="utf-8").rstrip()
+    trailer = f"Flowkit-Change: {c.dir.name}"
+    roots, states = hub_repos(p), c.status["repo_state"]
+    # commit hết và ghi sổ trước khi đẩy repo đầu tiên: rớt mạng giữa chừng thì lần sau nhận ra commit của mình
+    for i in plan["items"]:
+        root, st = roots[i["repo"]], states[i["repo"]]
+        st["planned"] = True
+        if i["files"]:
+            sign = ["-S"] if git(root, "config", "--bool", "commit.gpgsign") == "true" else []
+            sha = gitx(root, "commit-tree", *sign, i["tree"], "-p", i["parent"], *(["-p", i["also"]] if i["also"] else []), "-m",
+                       f"{c.status.get('kind') or 'feat'}: {title}", "-m", trailer)
+            st["pending"] = {"commit": sha, "sent_head": i["head"], "sent": keep_tree(root, f"{st['ref']}/sent", i["live"], st.get("sent") or st["base"])}
+    c.save()
+    errs = []
+    for i in plan["items"]:
+        name, root, st = i["repo"], roots[i["repo"]], states[i["repo"]]
+        try:
+            if i["files"]:
+                gitb(root, "push", "--no-follow-tags", "--recurse-submodules=no", i["remote"], f"{st['pending']['commit']}:refs/heads/{i['branch']}", timeout=900)
+                st.update(st.pop("pending"), branch=i["branch"])
+                c.save()
+            if not st.get("url"):
+                found = json.loads(ghx(root, "pr", "list", "--head", i["branch"], "--state", "open", "--json", "url") or "[]")
+                st["url"] = found[0]["url"] if found else ghx(
+                    root, "pr", "create", "--base", i["target"], "--head", i["branch"], "--title", title,
+                    "--body-file", "-", inp=f"{body}\n\n{trailer}\n").splitlines()[-1]
+                st["pr_state"] = "OPEN"
+                c.event("pr_opened", url=st["url"], repo=name)
+            print(f"{name}: {st['url']}")
+        except (FlowError, ValueError, IndexError) as e:
+            errs.append(str(e) or f"{name}: gh trả kết quả lạ")
+        sum_prs(c)
+        c.save()
+    errs += link_prs(c)
+    c.save()
+    if errs:
+        print("Chưa xong:", file=sys.stderr)
+        for e in errs:
+            print(f"  - {e}", file=sys.stderr)
+        print("Phần đã xong được giữ. Xử lý lỗi rồi chạy lại pr-plan và pr-push: chỉ làm phần còn thiếu.", file=sys.stderr)
+        sys.exit(1)
+
+
+def sum_prs(c: "Change") -> None:
+    """Gộp PR các repo thành pr / pr_state / pr_checks của thay đổi, để cổng, hàng chờ và board đọc như dự án một repo."""
+    sts = [(n, st) for n, _, st in hub_targets(c) if st.get("planned")]
+    done = bool(sts) and all(st.get("url") or st.get("pr_state") == "MERGED" for _, st in sts)
+    states = {st.get("pr_state") for _, st in sts}
+    c.status["pr"] = next((st["url"] for _, st in sorted(sts, key=lambda x: x[1].get("pr_state") == "MERGED") if st.get("url")), None) if done else None
+    c.status["pr_state"] = None if not done else "MERGED" if states == {"MERGED"} else "CLOSED" if "CLOSED" in states else "OPEN"
+    c.status["pr_checks"] = [{**x, "name": f"{n}: {x['name']}"} for n, st in sts for x in st.get("pr_checks") or []]
+
+
+def tidy_hint(c: "Change") -> None:
+    """PR dựng từ index tạm nên code vẫn nằm chưa commit trong repo con; sau merge, git pull có thể bị chặn vì vậy."""
+    for name, root, st in hub_targets(c):
+        if st.get("commit"):
+            print(f"  {name}: code của thay đổi vẫn nằm trong thư mục, chưa commit. Trước khi git pull, bỏ các file đã giống hệt bản "
+                  f"merge (git -C {name} diff {st['commit'][:10]} -- <file> không in gì); file còn khác là việc dở của bạn.")
+
+
+def drop_refs(c: "Change") -> None:
+    for name, st in c.status.get("repo_state", {}).items():
+        root = hub_repos(c.project).get(name)
+        if root and SNAP_REF.fullmatch(st.get("ref") or ""):
+            for kind in ("base", "sent"):
+                git(root, "update-ref", "-d", f"{st['ref']}/{kind}")
+
+
+def cmd_repo_add(a) -> None:
+    """Khai thêm repo con cho thay đổi đang làm ở hub."""
+    p = Project(find_root())
+    c = p.get_change(a.change)
+    repos = hub_repos(p)
+    if a.name not in repos:
+        raise FlowError(f"'{a.name}' không phải repo con của hub. Có: {', '.join(repos) or '(chưa khai repos trong .flow/config.json)'}")
+    if STAGES.index(c.status["stage"]) >= STAGES.index("pr"):
+        raise FlowError(f"{c.dir.name} đã qua review, không thêm repo được. Tạo thay đổi mới cho {a.name}.")
+    if not c.hub:  # tạo bằng bản cũ: mọi repo trong status chỉ là nhãn, chưa có mốc
+        c.status["repos"] = []
+    states = c.status.setdefault("repo_state", {})
+    if a.name not in states:
+        states[a.name] = take_baseline(p, c.id, repos[a.name])
+        print(f"! {a.name} chưa có mốc từ lúc tạo thay đổi: chỉ tính phần sửa từ bây giờ.")
+    if a.name not in c.status["repos"]:
+        c.status["repos"].append(a.name)
+    c.save()
+    print(f"{c.dir.name}: {', '.join(c.status['repos'])}")
+
+
+def cmd_repo_clean(a) -> None:
+    """Xoá mốc của một thay đổi bỏ dở khỏi các repo con (thay đổi đã merge thì tự xoá)."""
+    p = Project(find_root())
+    c = p.get_change(a.change)
+    if c.status["stage"] == "pr":
+        raise FlowError(f"{c.dir.name} đang có PR, còn cần mốc.")
+    drop_refs(c)
+    print(f"{c.dir.name}: đã xoá mốc trong các repo con. Thay đổi này không tính được diff nữa.")
+
+
+def cmd_diff(a) -> None:
+    """In toàn bộ diff của thay đổi (đã commit, chưa commit, file mới), ở hub thì gộp mọi repo."""
+    p = Project(find_root())
+    c = p.get_change(a.change)
+    if c.hub:
+        rows = [(r, x, y, f"{n}/") for n, r, x, y in hub_ranges(c, live=c.status["stage"] == "pr")]
+    else:
+        base = (c.status.get("commits") or {}).get("base")
+        if not base:
+            raise FlowError("Thay đổi không có commit gốc để so.")
+        rows = [(c.code_root, base, snapshot(c.code_root), "")]
+    for root, x, y, pre in rows:
+        out = gitb(root, "diff", "--no-ext-diff", "--no-color", f"--src-prefix=a/{pre}", f"--dst-prefix=b/{pre}", x, y, "--", ".",
+                   ":(exclude).flow", ":(exclude).flowkit")
+        sys.stdout.write(out.decode("utf-8", "replace"))
 
 
 # ---------------------------------------------------------------- chạy qua đêm
@@ -1974,6 +2779,10 @@ def render_plan_md(plan: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+NO_NIGHT_HUB = ("Chạy đêm chưa hỗ trợ hub nhiều repo: worktree của runner chỉ chứa repo tổng, không có code repo con. "
+                "Làm bằng /flowkit:next.")
+
+
 def cmd_night(a) -> None:
     p = Project(find_root())
     if a.action == "new":
@@ -1991,7 +2800,7 @@ def cmd_night(a) -> None:
         print(f"Đã tạo {d / 'plan.json'}. Thêm việc: flow.py night add <id> --until <bước>")
         return
     if a.action in ("sync", "tidy"):
-        targets = [p.get_change(a.change)] if a.change else [c for c in p.all_changes() if c.status.get("branch")]
+        targets = [p.get_change(a.change)] if a.change else [c for c in p.all_changes() if night_branch(c)]
         if not targets:
             print("Không có thay đổi nào từng chạy đêm.")
         for c in targets:
@@ -2004,6 +2813,8 @@ def cmd_night(a) -> None:
     if a.action in ("add", "remove") and plan.get("approved"):
         raise FlowError("Plan đã duyệt nên đã khoá. Muốn đổi thì người dùng chạy flow.py night reject trước.")
     if a.action == "add":
+        if hub_repos(p):
+            raise FlowError(NO_NIGHT_HUB)
         c = p.get_change(a.change)
         if c.closed:
             raise FlowError(f"{c.dir.name} đã đóng.")
@@ -2232,9 +3043,15 @@ def branch_file(root: Path, branch: str, rel: str) -> bytes | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def night_branch(c: "Change") -> str | None:
+    """Nhánh runner tạo cho thay đổi. status.branch của thay đổi chưa chạy đêm chỉ là nhánh đang đứng, không tính."""
+    b = c.status.get("branch") or ""
+    return b if b.startswith("flowkit/night/") else None
+
+
 def leftover_docs(p: "Project", c: "Change") -> tuple[list[str], list[str]]:
     """Bản làm việc ở dự án gốc khác HEAD của nhánh đang đứng: (giống hệt bản trên nhánh đêm, khác bản trên nhánh đêm)."""
-    branch = c.status.get("branch")
+    branch = night_branch(c)
     if not branch or not git(p.root, "rev-parse", "--verify", "--quiet", branch):
         return [], []
     dirty = set(dirty_paths(p.root, str(c.dir.relative_to(p.root)), ".flow/decisions", ".flow/constitution.md"))
@@ -2248,7 +3065,7 @@ def leftover_docs(p: "Project", c: "Change") -> tuple[list[str], list[str]]:
 def night_sync(p: "Project", c: "Change", quiet: bool = False) -> bool:
     """Chép tài liệu sang worktree của thay đổi và commit. Trả về True nếu có commit."""
     wt = Path(c.status.get("workdir") or "")
-    if not c.status.get("branch") or not (wt / ".git").exists():
+    if not night_branch(c) or not (wt / ".git").exists():
         raise FlowError(f"{c.dir.name} chưa có worktree của runner (chưa chạy đêm nào).")
     sync_docs_to_worktree(p, c, wt)
     if not git(wt, "status", "--porcelain"):
@@ -2299,6 +3116,8 @@ def cmd_run(a) -> None:
         raise FlowError("Plan đêm chưa được duyệt. Người dùng duyệt trên board (tab Runner) hoặc tự chạy: flow.py night approve")
     if ap.get("hash") != plan_hash(plan):
         raise FlowError("plan.json đã bị sửa sau khi duyệt. Runner từ chối chạy; duyệt lại plan.")
+    if hub_repos(p):
+        raise FlowError(NO_NIGHT_HUB)
     cloud = plan["mode"] == "cloud"
     dry = a.dry_run
     claude = shutil.which("claude")
@@ -2399,7 +3218,7 @@ def cmd_run(a) -> None:
                                   budget_left=budget_left)
             cmd = [claude or "claude", "-p", prompt, "--permission-mode", "auto", "--output-format", "json",
                    "--max-turns", str(it["max_turns"]), "--add-dir", str(root),
-                   "--disallowedTools", *PUBLISH_TOOLS]
+                   "--disallowedTools", *PUBLISH_TOOLS, PR_PUSH_RULE]
             if budget_left is not None:
                 cmd += ["--max-budget-usd", f"{budget_left:.2f}"]
             if plan.get("model"):
@@ -2616,7 +3435,8 @@ def change_metrics(c: "Change", until: "dt.datetime | None" = None) -> dict:
 
 def reverted_by_git(p: "Project") -> set:
     """SHA bị revert theo commit message chuẩn của git ('This reverts commit <sha>')."""
-    log = git(p.root, "log", "-n", "3000", "--format=%B", "--grep", "This reverts commit")
+    log = "\n".join(git(r, "log", "-n", "3000", "--format=%B", "--grep", "This reverts commit")
+                    for r in [p.root, *hub_repos(p).values()])
     return set(re.findall(r"This reverts commit ([0-9a-f]{7,40})", log))
 
 
@@ -2650,7 +3470,7 @@ def metrics_data(p: "Project", days: int | None = None) -> dict:
             fixes_of.setdefault(c.status["fixes"], []).append(c.dir.name)
     for c in changes:
         r = rows[c.dir.name]
-        shas = [v for v in (c.status.get("commits") or {}).values() if v and v != (c.status.get("commits") or {}).get("base")]
+        shas = all_commits(c, base=False)
         auto = any(any(s.startswith(g) or g.startswith(s) for g in git_rev) for s in shas)
         r["reverted"] = bool(c.status.get("reverted")) or auto
         r["reverted_auto"] = auto and not c.status.get("reverted")
@@ -3122,6 +3942,10 @@ SHORTCUT = re.compile(r"\bshortcut:\s*(.+?)\s*(?:\*/|--\}\}|-->)?\s*$", re.I)
 
 def shortcut_notes(c: "Change") -> list[dict]:
     """Comment `shortcut: <giới hạn>, <khi nào nâng cấp>` (dạng của Ponytail) mới thêm trong diff của thay đổi."""
+    if c.hub:
+        return [{"file": f"{n}/{f}", "line": i, "text": m.group(1)} for n, r, a, b in hub_ranges(c)
+                for f, i, line in added_lines(gitb(r, "diff", "--no-ext-diff", "--no-renames", "--no-color", "-U0", a, b).decode("utf-8", "replace"))
+                if not f.startswith(OWN_DIRS) and (m := SHORTCUT.search(line))][:50]
     root, base = c.code_root, (c.status.get("commits") or {}).get("base")
     skip = (".flow/", ".flowkit/")
     out: list[dict] = []
@@ -3151,18 +3975,31 @@ def shortcut_notes(c: "Change") -> list[dict]:
 
 def brief_facts(c: "Change") -> dict:
     """Phần review brief flow.py tự lấy, không để Claude kể lại: file đổi (+/-), commit, check, tiêu chí nghiệm thu."""
+    if c.status.get("facts_final"):
+        return {**c.status["facts_final"], "merged": c.status["stage"] == "merged",
+                "merged_at": ((c.status.get("history") or {}).get("merged") or {}).get("start")}
     root, base = c.code_root, (c.status.get("commits") or {}).get("base")
     files = []
-    if base:
+    if c.hub:
+        for n, r, x, y in hub_ranges(c):
+            for row in gitb(r, "diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", x, y).decode("utf-8", "replace").split("\0"):
+                parts = row.split("\t")
+                if len(parts) == 3 and not parts[2].startswith(OWN_DIRS):
+                    files.append({"file": f"{n}/{parts[2]}", "add": parts[0], "del": parts[1]})
+    elif base:
         for line in git(root, "diff", "--numstat", base).splitlines():
             parts = line.split("\t")
             if len(parts) == 3 and not parts[2].startswith((".flow/", ".flowkit/")):
                 files.append({"file": parts[2], "add": parts[0], "del": parts[1]})
-    for f in git(root, "ls-files", "--others", "--exclude-standard").splitlines():
+    for f in [] if c.hub else git(root, "ls-files", "--others", "--exclude-standard").splitlines():
         if f and not f.startswith((".flow/", ".flowkit/")) and not any(x["file"] == f for x in files):
             files.append({"file": f, "add": "mới", "del": ""})
     commits = []
-    if base:
+    if c.hub:
+        base = None
+        commits = [f"{n}: {l}" for n, r, st in hub_targets(c)
+                   for l in git(r, "log", "--oneline", "--no-decorate", "-n", "30", f"{st['head']}..HEAD").splitlines() if l]
+    elif base:
         commits = [l for l in git(root, "log", "--oneline", "--no-decorate", "-n", "30", f"{base}..HEAD").splitlines() if l]
     m = re.search(r"^##\s+Tiêu chí nghiệm thu\s*$(.*?)(?=^##\s|\Z)", c.doc("spec.md"), re.M | re.S)
     return {"base": base[:10] if base else None, "files": files, "commits": commits,
@@ -3273,7 +4110,7 @@ def page_data(p: "Project", page: str, c: "Change | None" = None) -> dict:
             "stages": [{"id": s, "label": STAGE_LABEL[s]} for s in STAGES], "risk": {"levels": risk_cfg(p).get("levels", {})}}
     if c is not None:
         ch = {k: c.status.get(k) for k in ("id", "title", "lane", "kind", "stage", "author", "pr", "pr_state", "created",
-                                          "updated", "branch")}
+                                          "updated", "branch", "repos", "repo_state")}
         ch.update({"dir": c.dir.name, "risk": c.risk, "docs": {n: c.doc(n) for n in PAGE_DOCS.get(page, [])}})
         if page == "brief":
             ch["facts"] = brief_facts(c)
@@ -3355,6 +4192,16 @@ def parse_decision(path: Path) -> dict:
             "file": str(path.relative_to(path.parents[2])), "md": md}
 
 
+def facts_or_none(c: "Change") -> dict | None:
+    """Một repo con hỏng không được làm sập cả board."""
+    try:
+        return brief_facts(c)
+    except FlowError:
+        if not c.hub:
+            raise
+        return None
+
+
 def board_data(p: Project) -> dict:
     changes = []
     for c in p.all_changes():
@@ -3372,7 +4219,7 @@ def board_data(p: Project) -> dict:
             "practices_now": [{"id": x["id"], "name": x["name"], "by_risk": x.get("by_risk")}
                               for x in active_practices(c, c.status["stage"])],
             "choices": choice_state(c),
-            "facts": brief_facts(c) if c.doc("brief.md").strip() and c.status["stage"] in ("review", "pr", "merged") else None,
+            "facts": facts_or_none(c) if c.doc("brief.md").strip() and c.status["stage"] in ("review", "pr", "merged") else None,
         })
     decisions = [parse_decision(f) for f in sorted(p.decisions_dir.glob("*.md"))] if p.decisions_dir.is_dir() else []
     tier = p.config.get("tier", "standard")
@@ -3530,7 +4377,8 @@ def cmd_board(a) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog="flow.py", description="flowkit: quy trình spec-driven + board")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    # allow_abbrev=False: rule deny so chữ '--force', '--lower'...; viết tắt '--forc' sẽ lách được
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=lambda **kw: argparse.ArgumentParser(**{**kw, "allow_abbrev": False}))
 
     s = sub.add_parser("init", help="tạo .flow/ cho dự án")
     s.add_argument("--dir"); s.add_argument("--name"); s.add_argument("--north-star")
@@ -3621,11 +4469,23 @@ def main() -> None:
     s.add_argument("--change"); s.add_argument("--red", action="store_true"); s.set_defaults(fn=cmd_acceptance)
 
     s = sub.add_parser("pr", help="gắn link PR (vẫn ở bước PR tới khi merge)")
-    s.add_argument("url"); s.add_argument("--change"); s.set_defaults(fn=cmd_pr)
+    s.add_argument("url"); s.add_argument("--change"); s.add_argument("--repo", help="repo con (chỉ ở hub)"); s.set_defaults(fn=cmd_pr)
+    s = sub.add_parser("pr-plan", help="(hub) xem trước PR của mọi repo con, chưa đẩy gì")
+    s.add_argument("--change"); s.add_argument("--base", action="append", metavar="REPO=NHÁNH", help="đổi nhánh đích của một repo")
+    s.add_argument("--take", action="append", metavar="REPO/FILE", help="lấy nguyên cả file vào PR, gồm cả việc dở trong file")
+    s.add_argument("--no-take", action="store_true", help="bỏ mọi --take đã đặt"); s.set_defaults(fn=cmd_pr_plan)
+    s = sub.add_parser("pr-push", help="(hub) commit, đẩy và mở PR cho mọi repo con theo mã của pr-plan; người dùng phải đồng ý")
+    s.add_argument("code"); s.add_argument("--change"); s.set_defaults(fn=cmd_pr_push)
+    s = sub.add_parser("repo-add", help="(hub) khai thêm repo con cho thay đổi")
+    s.add_argument("name"); s.add_argument("--change"); s.set_defaults(fn=cmd_repo_add)
+    s = sub.add_parser("repo-clean", help="(hub) xoá mốc của thay đổi bỏ dở khỏi các repo con")
+    s.add_argument("--change", required=True); s.set_defaults(fn=cmd_repo_clean)
+    s = sub.add_parser("diff", help="in toàn bộ diff của thay đổi, ở hub gộp mọi repo con")
+    s.add_argument("--change"); s.set_defaults(fn=cmd_diff)
     s = sub.add_parser("pr-sync", help="đọc trạng thái PR + CI qua gh; merged thì chuyển sang Merged")
     s.add_argument("--change"); s.set_defaults(fn=cmd_pr_sync)
     s = sub.add_parser("merged", help="NGƯỜI đánh dấu PR đã merge"); s.add_argument("--change"); s.add_argument("--by")
-    s.add_argument("--commit", help="merge commit trên nhánh chính")
+    s.add_argument("--commit", help="merge commit trên nhánh chính"); s.add_argument("--repo", help="repo con (chỉ ở hub)")
     s.set_defaults(fn=cmd_merged)
 
     s = sub.add_parser("suggest", help="in gợi ý cấu hình để tự dán: deny rule, CI, CODEOWNERS, bảo vệ nhánh, cloud")

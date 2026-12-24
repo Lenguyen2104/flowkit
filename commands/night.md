@@ -5,6 +5,7 @@ argument-hint: "[local|cloud] [ghi chú: thay đổi nào, tới bước nào, m
 
 Đối số: `$ARGUMENTS`. Bạn chỉ **soạn** plan. Người dùng duyệt, rồi tự khởi động runner.
 
+0. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" night show`. Có dòng `Yêu cầu sửa:` nghĩa là người dùng đã trả plan lại: sửa chính plan đó theo góp ý bằng `night add` / `night remove` rồi sang bước 4. Chỉ `night new` khi góp ý đổi thứ thuộc cả plan (chế độ, số giờ, ngân sách), vì nó xoá danh sách việc và góp ý cũ: chép lại cả hai trước. Báo chưa có plan thì làm từ bước 1.
 1. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" list` và `status --json` từng thay đổi đang mở. Chọn thay đổi chạy được qua đêm: không đang chờ duyệt, intent/spec rõ. Hỏi người dùng nếu đối số không nói rõ.
 2. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" night new [--mode local|cloud] [--hours N] [--budget-usd X] [--no-commit]`.
 3. Mỗi thay đổi: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" night add <id> --until <bước> [--minutes N] [--turns N]`. `--until` là bước runner **dừng trước**. Lane M/L đang ở spec thì runner sẽ dừng ở cổng duyệt spec, nên đặt `--until plan` là đủ.

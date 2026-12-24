@@ -14,6 +14,7 @@ argument-hint: "<mô tả thay đổi> [--lane S|M|L] [--risk exploration|routin
    - **critical**: thanh toán, xác thực, dữ liệu người dùng, khó đảo ngược. Người xem mọi bước, kể cả review.md trước PR; cần lane M hoặc L.
    Nghiêng về mức cao hơn khi không chắc: nâng lên thì ai cũng làm được, hạ xuống là quyết định của người (`--lower`).
 3. Không ghi lane thì dùng `size` trong `.flow/config.json`. Đặt tiêu đề ngắn rõ nghĩa rồi chạy `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" new "<tiêu đề>" --lane <S|M|L> --risk <mức> --risk-why "<một câu lý do>" --kind <feat|fix|chore|refactor|docs>`. Thay đổi này sửa lỗi của một thay đổi đã merge thì thêm `--fixes <id>` (số đo chất lượng đếm nó).
+   Hub nhiều repo (`repos` trong `.flow/config.json` là các thư mục con có git riêng): thêm `--repo <tên>` cho từng repo mà thay đổi chạm. Không ghi thì tính mọi repo. Chưa chắc thì khai những repo đã rõ, sau thêm bằng `flow.py repo-add <tên>`. Tạo thay đổi **trước khi** sửa code: flow.py chụp hiện trạng lúc này để tách việc dở có sẵn ra khỏi review và PR.
    Có ticket ở nơi khác thì `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" link <url> --kind ticket` để hai bên trỏ nhau.
 4. Mở `intent.md` (`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" path intent.md`), viết: Vấn đề, Kết quả mong muốn, Ngoài phạm vi, dựa trên yêu cầu và những gì đọc được trong code. Điều không biết thì hỏi người dùng, đừng bịa.
 5. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" done intent`. Nếu báo CHƯA XONG thì sửa theo lý do rồi chạy lại.
