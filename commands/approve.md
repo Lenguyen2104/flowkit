@@ -17,4 +17,4 @@ Hãy in đúng một lệnh để người dùng tự gõ, với đường dẫn
 - Duyệt plan đêm: `! python3 <plugin>/scripts/flow.py night approve` (hoặc `night reject --note "góp ý"`)
 
 Dấu `!` ở đầu làm lệnh chạy thẳng trong phiên, không qua Claude. Cách khác: bấm nút trên board (`/flowkit:board`).
-Sau khi người dùng chạy xong, `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" status` để báo bước tiếp. Không làm bước tiếp theo trừ khi người dùng bảo.
+Sau khi người dùng chạy xong, `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" status` để báo bước tiếp. Phiên đang chạy nền `flow.py wait` thì nó tự báo để làm tiếp; không có thì chỉ làm bước tiếp khi người dùng bảo.

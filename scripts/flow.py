@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 import webbrowser
 from pathlib import Path
@@ -1498,6 +1499,77 @@ def cmd_reject(a) -> None:
         c.event("enter", stage=back)
         c.save()
     print(f"Đã yêu cầu sửa {a.file}: {a.note}")
+
+
+def human_waits(c: "Change") -> list[str]:
+    """Việc của thay đổi đang chờ người bấm trên board: duyệt, chọn, phân loại sự cố."""
+    if c.closed:
+        return []
+    out = [w["what"] for w in c.waiting() if w["kind"] in ("approval", "choice")]
+    tri = c.status.get("triage")
+    if tri and not tri.get("decision") and c.status["stage"] == "intent" and not c.artifact_problems("intent"):
+        out.append("phân loại sự cố")
+    return out
+
+
+def wait_file(c: "Change") -> Path:
+    return c.project.dir / f"wait-{c.dir.name}.tmp"  # *.tmp đã nằm trong .flow/.gitignore
+
+
+def being_waited(c: "Change") -> bool:
+    """Có phiên Claude nào đang chạy `flow.py wait` cho thay đổi này không."""
+    try:
+        pid = int(read_text(wait_file(c)))
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def cmd_wait(a) -> None:
+    """Claude chạy nền lệnh này khi tới cổng của người. Người bấm trên board (hoặc gõ lệnh) thì lệnh thoát, Claude Code
+    báo lại cho phiên và Claude làm tiếp. Chỉ đọc trạng thái, không duyệt thay ai."""
+    p = Project(find_root())
+    c = p.get_change(a.change)
+    cid = c.dir.name
+    if os.environ.get("FLOWKIT_RUN_DIR") or os.environ.get("FLOWKIT_CHANGE"):
+        print("Đang chạy đêm: không chờ người. Dừng ở cổng này.")
+        return
+    f, me = wait_file(c), str(os.getpid())
+    f.write_text(me)
+    end = time.monotonic() + a.hours * 3600
+    try:
+        while True:
+            try:
+                c = Project(p.root).get_change(cid)
+                left = human_waits(c)
+            except ValueError:  # đọc đúng lúc file đang được sửa tay
+                left = ["?"]
+            if read_text(f) != me:
+                print(f"{cid}: một phiên khác đã nhận chờ thay cho phiên này. Dừng, không làm tiếp.")
+                return
+            if not left:
+                break
+            if time.monotonic() > end:
+                print(f"{cid}: hết {a.hours:g} giờ mà chưa có phản hồi ({'; '.join(left)}). Dừng, không làm tiếp.")
+                return
+            time.sleep(1)
+    finally:
+        if read_text(f) == me:
+            f.unlink(missing_ok=True)
+    print(f"{cid}: người dùng đã phản hồi.")
+    for ap in c.status.get("approvals", []):
+        what = {"approved": "đã duyệt", "changes_requested": "yêu cầu sửa"}.get(ap["status"])
+        if what:
+            print(f"  {ap['file']}: {what}" + (f", ghi chú: {ap['note']}" if ap.get("note") else ""))
+    if c.closed or (c.status.get("triage") or {}).get("decision") in ("schedule", "dismiss"):
+        print("Không làm tiếp: " + c.next_step()["text"])
+        return
+    print(f"Làm tiếp ngay theo /flowkit:next {cid}. Bước tiếp: {c.next_step()['text']}")
 
 
 def select_checks(p: "Project", only=None, fast: bool = False, quiet: bool = False,
@@ -4214,6 +4286,7 @@ def board_data(p: Project) -> dict:
             "docs": {name: c.doc(name) for name in DOC_FILES},
             "waiting": c.waiting(),
             "next": c.next_step(),
+            "claude_waits": being_waited(c),
             "missing": c.artifact_problems(c.status["stage"]),
             "risk": c.risk, "closed": c.status.get("closed"),
             "practices_now": [{"id": x["id"], "name": x["name"], "by_risk": x.get("by_risk")}
@@ -4461,6 +4534,8 @@ def main() -> None:
         s.add_argument("--note", default=None if name == "approve" else "")
         s.set_defaults(fn=fn)
 
+    s = sub.add_parser("wait", help="(Claude chạy nền) chờ người duyệt/chọn rồi thoát để phiên làm tiếp")
+    s.add_argument("--change"); s.add_argument("--hours", type=float, default=12); s.set_defaults(fn=cmd_wait)
     s = sub.add_parser("check", help="chạy lệnh check của stack và ghi kết quả")
     s.add_argument("--change"); s.add_argument("--only", nargs="*")
     s.add_argument("--fast", action="store_true", help="chỉ chạy check có \"fast\": true"); s.set_defaults(fn=cmd_check)

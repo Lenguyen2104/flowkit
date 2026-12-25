@@ -421,6 +421,7 @@ function detail(c) {
         ${w.kind === "approval" ? (DATA.live
           ? `<button class="btn ghost" data-open="${esc(w.file)}">Xem</button><button class="btn" data-reject="${esc(w.file)}">Yêu cầu sửa</button><button class="btn pri" data-approve="${esc(w.file)}">Duyệt</button>`
           : `<code>flow.py approve ${esc(w.file)} --change ${esc(c.dir)}</code>`) : ""}</div>`).join("")}
+      ${DATA.live && c.waiting.some(w => w.kind !== "changes") ? `<div class="hint">${c.claude_waits ? "Một phiên Claude đang chờ: bạn bấm xong là nó làm tiếp ngay." : "Chưa có phiên Claude nào chờ ở đây. Bấm xong, gõ <code>/flowkit:next</code> trong Claude Code để làm tiếp."}</div>` : ""}
       ${approvals.length ? `<div class="hint">Người duyệt là bạn, không phải Claude. ${DATA.live ? "" : "Chạy board với --serve để duyệt bằng nút."}</div>` : ""}
     </div>` : ""}
     ${c.missing.length && c.stage !== "merged" && !needTriage && !c.closed ? `<div class="box miss"><h4>Còn thiếu để xong bước ${esc(L[c.stage])}</h4><ul style="margin:0;padding-left:20px">${c.missing.map(m => `<li>${esc(m)}</li>`).join("")}</ul></div>` : ""}
@@ -482,7 +483,7 @@ function bindDetail(c) {
     try { await post("/api/triage", { change: c.dir, decision: b.dataset.triage }); toast("Đã phân loại"); refresh(); } catch (e) { toast("Lỗi: " + e.message); }
   });
   document.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => {
-    try { await post("/api/approve", { change: c.dir, file: b.dataset.approve }); toast(`Đã duyệt ${b.dataset.approve}`); refresh(); } catch (e) { toast("Lỗi: " + e.message); }
+    try { await post("/api/approve", { change: c.dir, file: b.dataset.approve }); toast(`Đã duyệt ${b.dataset.approve}. ${c.claude_waits ? "Claude đang làm tiếp" : "Gõ /flowkit:next trong Claude Code để làm tiếp"}`); refresh(); } catch (e) { toast("Lỗi: " + e.message); }
   });
   document.querySelectorAll("[data-reject]").forEach(b => b.onclick = () =>
     rejectForm(b.closest(".wrow"), "/api/reject", { change: c.dir, file: b.dataset.reject }));
