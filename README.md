@@ -7,7 +7,7 @@ Intent → Spec → Plan → Build (test trước) → Review → Pull request �
             ↑ người duyệt   ↑ người duyệt
 ```
 
-> **Trạng thái: 0.9.0, thử nghiệm.** `flow.py` và các cổng đã được test bằng kịch bản, nhưng luồng đầy đủ chưa được kiểm chứng với Claude thật. Hãy thử một thay đổi nhỏ trước, và chưa nên chạy qua đêm trên dự án quan trọng.
+> **Trạng thái: 0.10.0, thử nghiệm.** `flow.py` và các cổng đã được test bằng kịch bản, nhưng luồng đầy đủ chưa được kiểm chứng với Claude thật. Hãy thử một thay đổi nhỏ trước, và chưa nên chạy qua đêm trên dự án quan trọng.
 
 ## Cài
 
@@ -54,7 +54,7 @@ Các lệnh `/flowkit:...` gõ trong Claude Code, tại thư mục dự án (là
 - **PR là bước cuối.** Từ intent tới review, Claude làm ngay trên thư mục đang mở, không tách nhánh, không commit, không push. Git trên máy chỉ dùng để so diff khi review. Xong hết mới tới `/flowkit:pr`: tách nhánh, commit, push, mở PR, và hỏi bạn trước. (Chạy đêm là ngoại lệ: runner commit lên nhánh riêng trên máy, không push.)
 - Claude có thể đưa ra các câu hỏi thiết kế để bạn chọn trước khi chốt spec: chọn trên board hoặc gõ `/flowkit:approve pick`.
 - Muốn yêu cầu sửa: `/flowkit:approve spec --reject "góp ý"`.
-- Không muốn gõ lệnh duyệt: mở `/flowkit:board` và bấm **Duyệt**.
+- Không muốn gõ lệnh duyệt: mở `/flowkit:board` và bấm **Duyệt**. Phiên Claude đang chờ sẽ tự làm tiếp ngay; bấm **Yêu cầu sửa** thì nó sửa theo ghi chú rồi trình lại. Cần để phiên đó mở (board ghi rõ có phiên nào đang chờ không); đã đóng thì mở lại và gõ `/flowkit:next`.
 - Không nhớ đang ở đâu: `/flowkit:status`. Xem mọi việc đang chờ bạn: `/flowkit:queue`.
 
 ### Nhiều repo: một thay đổi, mỗi repo con một PR

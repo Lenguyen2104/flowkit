@@ -17,7 +17,7 @@ description: "Practice flowkit decision-picks: bày các điểm người phải
 2. Mỗi câu hỏi tự đứng một mình: bối cảnh đủ để người chọn không phải mở file khác; ví dụ cụ thể trong dự án này (tên file, dữ liệu mẫu, đoạn code ngắn), không ví dụ chung chung. Sơ đồ bằng chữ trong khối ``` nếu nó giúp hiểu nhanh hơn (trang chạy không cần internet nên không dùng mermaid).
 3. Ít nhất 2 phương án thật cho mỗi câu, không dựng phương án rơm để làm nổi đề xuất.
 4. Dòng `**Đề xuất: <chữ cái>**` kèm lý do và **bằng chứng**: đã đọc gì, chạy gì, đo gì. Không có bằng chứng thì nói thẳng là đoán theo kinh nghiệm.
-5. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" choices`: kiểm định dạng và sinh `choices.html` cạnh choices.md. Báo người dùng mở trang đó (hoặc tab **Lựa chọn** trên board) để chọn. **Dừng ở đây**: chọn là việc của người (`flow.py pick` bị deny rule chặn với Claude).
+5. `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" choices`: kiểm định dạng và sinh `choices.html` cạnh choices.md. Báo người dùng mở trang đó (hoặc tab **Lựa chọn** trên board) để chọn. Chọn là việc của người (`flow.py pick` bị deny rule chặn với Claude). Rồi chờ ngầm bằng `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/flow.py" wait` (chạy nền, xem RULES.md) và kết thúc lượt.
 6. Người chọn xong: thêm mục `## Lựa chọn đã chốt` vào spec.md (bước Spec) hoặc plan.md (bước Plan), mỗi câu một dòng: câu hỏi → phương án đã chọn, kèm ghi chú của người nếu có. Câu nào người chọn khác đề xuất thì đọc ghi chú của họ và làm theo, không cãi lại trong tài liệu. Lựa chọn khó đảo ngược thì ghi thêm decision (`flowkit:designing-architecture`).
 
 Sửa choices.md sau khi người đã chọn thì câu bị sửa phải chọn lại (flow.py so mã băm từng câu), nên chỉ sửa khi thật cần.
